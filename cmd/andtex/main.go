@@ -46,7 +46,11 @@ analyze options:
   --type-text <text>      lab text typed after the tap at the same position (repeatable; operator-supplied only)
   --frida <script.js>     reviewed frida script (requires --approve-frida)
   --approve-frida         human approval for instrumented checks
-  --no-ai                 skip AI interpretation (deterministic only)
+  --no-ai                 skip AI entirely (deterministic only)
+  --no-agent              disable the supervised AI testing agent (AI reviewer only)
+  --auto-approve          pre-approve AI-proposed catalog tests (scripted lab runs)
+  --approve-sensitive     pre-approve sensitive tests (frida-observe, ui-tap)
+  --max-turns <n>         max supervised agent turns (default 6)
   --no-free-only          allow paid models on this run
   --uninstall             uninstall the APK after analysis
   -v                      verbose logging
@@ -113,6 +117,10 @@ func cmdAnalyze(args []string) int {
 	fridaScript := fs.String("frida", "", "frida script (reviewed/approved)")
 	approveFrida := fs.Bool("approve-frida", false, "approve frida instrumentation")
 	noAI := fs.Bool("no-ai", false, "deterministic only")
+	noAgent := fs.Bool("no-agent", false, "disable supervised AI testing agent (AI reviewer only)")
+	autoApprove := fs.Bool("auto-approve", false, "pre-approve catalog tests proposed by the AI (scripted lab runs)")
+	approveSensitive := fs.Bool("approve-sensitive", false, "pre-approve sensitive catalog tests (frida-observe, ui-tap)")
+	maxTurns := fs.Int("max-turns", 6, "max supervised agent turns")
 	uninstall := fs.Bool("uninstall", false, "uninstall after analysis")
 	verbose := fs.Bool("v", false, "verbose")
 	// Repeatable --tap-text/--type-text are collected manually from raw args
@@ -154,6 +162,7 @@ func cmdAnalyze(args []string) int {
 		APK: *apk, Device: *device, OutputDir: *outputDir, Duration: dur,
 		ContextFile: *contextFile, TapTexts: taps, TypeTexts: types, FridaScript: *fridaScript,
 		ApproveFrida: *approveFrida, NoAI: *noAI, AllowPaid: *allowPaid,
+		NoAgent: *noAgent, AutoApprove: *autoApprove, ApproveSensitive: *approveSensitive, MaxTurns: *maxTurns,
 		AI: aiCfg, Verbose: *verbose, Uninstall: *uninstall,
 	})
 	if err != nil {

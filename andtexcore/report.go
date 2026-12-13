@@ -1,6 +1,7 @@
 package andtexcore
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,6 +27,18 @@ func WriteReports(sess *Session, res *Result) error {
 	if err := os.WriteFile(filepath.Join(sess.Dir, "report.md"), []byte(RenderMarkdown(res)), 0o644); err != nil {
 		return err
 	}
+	// Structured session history (events.jsonl): machine-readable proof of
+	// AI participation during testing, for non-terminal consumers.
+	if evBytes, err := json.MarshalIndent(res.Events, "", "  "); err == nil {
+		var evl strings.Builder
+		for _, e := range res.Events {
+			b, _ := json.Marshal(e)
+			evl.Write(b)
+			evl.WriteString("\n")
+		}
+		_ = evBytes
+		_ = os.WriteFile(filepath.Join(sess.Dir, "events.jsonl"), []byte(evl.String()), 0o644)
+	}
 	if err := writeJSONIndent(filepath.Join(sess.Dir, "session.json"), map[string]any{
 		"session_id": res.SessionID, "andtex_version": res.ToolVersion,
 		"started_at": res.StartedAt, "finished_at": res.FinishedAt,
@@ -47,7 +60,7 @@ func RenderMarkdown(res *Result) string {
 		fmt.Fprintf(&b, "- **APK**: `%s` (package `%s`, version %s, sha256 `%s…`)\n", res.APK.Path, res.APK.Package, res.APK.VersionName, clip(res.APK.SHA256, 16))
 		fmt.Fprintf(&b, "- **Permissions**: %s\n", strings.Join(res.APK.Permissions, ", "))
 	}
-	fmt.Fprintf(&b, "- **Emulator**: `%s` (%s)\n- **AI provider / model**: %s / %s (status: %s)\n", res.Device, res.Emulator, res.AIProvider, res.AIModel, res.AIStatus)
+	fmt.Fprintf(&b, "- **Emulator**: `%s` (%s)\n- **AI provider / model**: %s / %s (status: %s)\n- **AI mode**: %s\n", res.Device, res.Emulator, res.AIProvider, res.AIModel, res.AIStatus, nz(res.AIMode, "deterministic-only"))
 	fmt.Fprintf(&b, "- **Token usage**: input %d, output %d; estimated API cost: %s\n\n", res.Usage.InputTokens, res.Usage.OutputTokens, costStr(res))
 
 	verified := 0
@@ -74,7 +87,7 @@ func RenderMarkdown(res *Result) string {
 		fmt.Fprintf(&b, "## %s\n\n", strings.ToUpper(string(sev)))
 		for _, f := range group {
 			fmt.Fprintf(&b, "### %s — %s\n\n", f.ID, f.Title)
-			fmt.Fprintf(&b, "- **Verification**: %s (source: %s, confidence: %s)\n- **OWASP Mobile Top 10**: %s\n- **MASVS**: %s", f.Verification, f.Source, f.Confidence, nz(f.OWASP, "—"), nz(f.MASVS, "—"))
+			fmt.Fprintf(&b, "- **Verification**: %s (source: %s, confidence: %s)\n- **Classification**: %s\n- **OWASP Mobile Top 10**: %s\n- **MASVS**: %s", f.Verification, f.Source, f.Confidence, nz(f.Classification, "potential_vulnerability"), nz(f.OWASP, "—"), nz(f.MASVS, "—"))
 			if f.CWE != "" {
 				fmt.Fprintf(&b, "\n- **CWE**: %s", f.CWE)
 			}
@@ -87,6 +100,34 @@ func RenderMarkdown(res *Result) string {
 	}
 	if len(res.Findings) == 0 {
 		b.WriteString("## Informational\n\n_No security findings were verified from the collected evidence in this session._\n\n")
+	}
+
+	// Supervised testing timeline + executed catalog tests (§4/§6).
+	if len(res.TestResults) > 0 || len(res.Events) > 0 {
+		b.WriteString("## Supervised AI testing session\n\n")
+		if res.AIMode == "ai-unavailable" {
+			fmt.Fprintf(&b, "AI mode: **ai-unavailable**. AI-driven testing could NOT be performed in this session (provider unreachable/not configured); findings below are deterministic-only and are not presented as AI testing.\n\n")
+		} else {
+			fmt.Fprintf(&b, "AI mode: **%s**. The AI proposed tests from the approved catalog, each gated by operator approval; results below are the session's evidence base.\n\n", nz(res.AIMode, "deterministic-only"))
+		}
+		if len(res.TestResults) > 0 {
+			b.WriteString("### Tests executed\n\n")
+			for _, tr := range res.TestResults {
+				fmt.Fprintf(&b, "- `%s` — status `%s` (%dms) evidence %s: %s\n", tr.TestID, tr.Status, tr.DurationMs, strings.Join(tr.EvidenceIDs, ","), tr.Summary)
+			}
+			b.WriteString("\n")
+		}
+		if len(res.Events) > 0 {
+			b.WriteString("### Session timeline (structured history in `events.jsonl`)\n\n")
+			for _, e := range res.Events {
+				fmt.Fprintf(&b, "- `%s` **%s**", e.Time, e.Type)
+				if e.TestID != "" {
+					fmt.Fprintf(&b, " `%s`", e.TestID)
+				}
+				fmt.Fprintf(&b, " — %s\n", e.Detail)
+			}
+			b.WriteString("\n")
+		}
 	}
 
 	b.WriteString("## Analysis coverage\n\n")
@@ -154,6 +195,13 @@ func PrintTerminalSummary(res *Result) {
 			fmt.Printf("    • [%s] %s  (%s, %s, evidence: %s)\n", f.ID, f.Title, f.Verification, f.Confidence, strings.Join(f.EvidenceRefs, ","))
 		}
 	}
+	if len(res.TestResults) > 0 {
+		fmt.Println("── Supervised tests executed ───────────────────────────────")
+		for _, tr := range res.TestResults {
+			fmt.Printf("  %-22s %-22s evidence=%s\n", tr.TestID, tr.Status, strings.Join(tr.EvidenceIDs, ","))
+		}
+	}
+	fmt.Printf("  AI mode: %s (events: %d, see events.jsonl)\n", nz(res.AIMode, "deterministic-only"), len(res.Events))
 	fmt.Println("── Coverage ────────────────────────────────────────────────")
 	for _, c := range res.Coverage {
 		fmt.Printf("  %-38s %s\n", c.Area, c.Status)

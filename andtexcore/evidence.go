@@ -41,6 +41,35 @@ type Session struct {
 	logLines []string
 	Verbose  bool
 	secrets  []string
+	events   []SessionEvent
+}
+
+// SessionEvent is one entry in the structured session history. Event types
+// distinguish AI observation, AI-proposed tests, operator approval, test
+// execution/results, AI evaluation, and reporting — machine-readable proof
+// of AI participation during testing (not just final reporting).
+type SessionEvent struct {
+	Seq    int    `json:"seq"`
+	Time   string `json:"time"`
+	Type   string `json:"type"`
+	TestID string `json:"test_id,omitempty"`
+	Detail string `json:"detail"`
+}
+
+// RecordEvent appends a structured event to the session history.
+func (s *Session) RecordEvent(typ, testID, detail string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, SessionEvent{
+		Seq: len(s.events) + 1, Time: time.Now().Format(time.RFC3339),
+		Type: typ, TestID: testID, Detail: clip(s.Redact(detail), 600),
+	})
+}
+
+func (s *Session) Events() []SessionEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]SessionEvent(nil), s.events...)
 }
 
 func NewSession(dir, apkPath, device string) (*Session, error) {
@@ -137,6 +166,11 @@ func (s *Session) Evidence() []*Evidence {
 	out := append([]*Evidence(nil), s.evidence...)
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// ReadEvidence returns the bytes of a collected evidence artifact.
+func (s *Session) ReadEvidence(ev *Evidence) ([]byte, error) {
+	return os.ReadFile(filepath.Join(s.Dir, ev.Path))
 }
 
 func (s *Session) WriteEvidenceIndex() error {

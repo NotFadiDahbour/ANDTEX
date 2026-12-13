@@ -64,10 +64,15 @@ type Finding struct {
 	Evidence     string       `json:"evidence_summary"`
 	EvidenceRefs []string     `json:"evidence_refs"`
 	Verification Verification `json:"verification_status"`
-	Impact       string       `json:"security_impact"`
-	Remediation  string       `json:"remediation"`
-	Limitations  string       `json:"limitations,omitempty"`
-	Source       string       `json:"source"` // deterministic | ai-corroborated | ai
+	// Classification (§9 taxonomy): verified_vulnerability |
+	// verified_insecure_configuration | potential_vulnerability |
+	// informational | not_assessed. A proven insecure configuration fact
+	// (e.g. allowBackup=true) is NOT automatically a verified vulnerability.
+	Classification string `json:"classification"`
+	Impact         string `json:"security_impact"`
+	Remediation    string `json:"remediation"`
+	Limitations    string `json:"limitations,omitempty"`
+	Source         string `json:"source"` // deterministic | ai-corroborated | ai
 }
 
 type CoverageItem struct {
@@ -233,8 +238,30 @@ func deterministicFindings(info *APKInfo, evKinds map[string][]string, logcat st
 		}
 	}
 	_ = badgingEV
+	ApplyClassification(out)
 	sortFindingsStable(out)
 	return out
+}
+
+// Classification taxonomy (§9). Proven configuration facts (debuggable,
+// allowBackup, cleartext-permitted) are verified_insecure_configuration —
+// they do not by themselves prove data extraction/exploitation. Pattern
+// matches (logs, exported components, storage file names) stay
+// potential_vulnerability. Nothing reaches verified_vulnerability without
+// direct runtime proof tied to evidence (deterministic corroboration).
+func ApplyClassification(fs []Finding) {
+	for i := range fs {
+		if fs[i].Classification != "" {
+			continue
+		}
+		if fs[i].Verification == Verified {
+			fs[i].Classification = "verified_insecure_configuration"
+		} else if fs[i].Verification == Informational {
+			fs[i].Classification = "informational"
+		} else {
+			fs[i].Classification = "potential_vulnerability"
+		}
+	}
 }
 
 func evForKind(m map[string][]string, kind string, _ int) []string { return m[kind] }

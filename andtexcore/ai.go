@@ -165,6 +165,15 @@ type Usage struct {
 	Model         string  `json:"model_used"`
 }
 
+// AIChatter is the chat surface the supervised testing agent needs.
+// *AIClient implements it in production; tests inject a scripted mock so
+// AI participation during testing can be regression-tested without a live
+// provider, emulator, or network.
+type AIChatter interface {
+	Chat(ctx context.Context, system, evidenceSummary, userContext string) (string, error)
+	UsageSnapshot() Usage
+}
+
 // AIClient chats through the ORIGINAL ARTEX provider abstraction
 // (agent.ConfigFrom → agent.Config.NewProvider in agent/provider.go), so
 // provider semantics (OpenAI-compatible wire format, quota-aware transport,
@@ -179,6 +188,9 @@ type AIClient struct {
 func NewAIClient(cfg AIConfig, capv Capability, allowPaid bool) *AIClient {
 	return &AIClient{Cfg: cfg, Cap: capv, allowPaid: allowPaid}
 }
+
+// Usage returns cumulative token/cost accounting (AIChatter).
+func (c *AIClient) UsageSnapshot() Usage { return c.Usage }
 
 // providerName maps ANDTEX providers to ARTEX agent.ConfigFrom providers.
 func (c *AIClient) newProvider(model string) (llm.Provider, error) {
@@ -404,7 +416,8 @@ func ParseAIFindings(text string, knownRefs map[string]bool) ([]Finding, error) 
 		out = append(out, Finding{
 			Title: f.Title, Severity: sev, Confidence: conf, OWASP: f.OWASP, MASVS: f.MASVS, CWE: f.CWE,
 			Description: f.Description, Evidence: f.Evidence, EvidenceRefs: refs,
-			Verification: Potential, Impact: f.Impact, Remediation: f.Remediation,
+			Verification: Potential, Classification: "potential_vulnerability",
+			Impact: f.Impact, Remediation: f.Remediation,
 			Limitations: f.Limitations, Source: "ai",
 		})
 	}

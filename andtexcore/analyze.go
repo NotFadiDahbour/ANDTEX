@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,16 @@ type AnalyzeOptions struct {
 	AI           AIConfig
 	Verbose      bool
 	Uninstall    bool
+	// Supervised AI testing agent (§4). Agent mode is ON by default when an
+	// AI provider (or injected Chatter, in tests) is available.
+	NoAgent          bool
+	MaxTurns         int
+	AutoApprove      bool // operator pre-approves catalog tests (scripted lab runs)
+	ApproveSensitive bool // operator pre-approves sensitive catalog tests (frida-observe, ui-tap)
+	Stdin            io.Reader
+	Approver         Approver      // test injection; nil = interactive/auto per flags
+	Chatter          AIChatter     // test injection (mock AI provider)
+	Catalog          []CatalogTest // test injection; nil = DefaultCatalog()
 }
 
 // Result is the machine-readable session outcome (report.json body).
@@ -42,7 +53,10 @@ type Result struct {
 	AIModel          string         `json:"ai_model"`
 	Capability       Capability     `json:"ai_capability"`
 	AIStatus         string         `json:"ai_status"` // ok|not-configured|disabled|unreachable|skipped-cost-limit
+	AIMode           string         `json:"ai_mode"`   // supervised-ai-agent|reviewer-no-agent|deterministic-only|ai-unavailable
 	Usage            Usage          `json:"token_usage"`
+	Events           []SessionEvent `json:"session_events,omitempty"`
+	TestResults      []TestResult   `json:"test_results,omitempty"`
 	Findings         []Finding      `json:"findings"`
 	Coverage         []CoverageItem `json:"coverage"`
 	Evidence         []*Evidence    `json:"evidence"`
@@ -51,7 +65,7 @@ type Result struct {
 	AIInterpretation string         `json:"ai_interpretation,omitempty"`
 }
 
-var Version = "0.1.0"
+var Version = "0.2.0"
 
 // Analyze runs the full supervised session:
 // validate → install → launch → observe (logcat/UI/screenshots/run-as) →
@@ -260,6 +274,80 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 		}
 	}
 
+	// 4b. Supervised AI testing agent loop (§4): the AI examines sanitized
+	// baseline observations, proposes catalog tests, the operator approves,
+	// executors run them, structured results feed back to the AI. This is
+	// the PRIMARY AI role; final reporting is only the last stage.
+	var testResults []TestResult
+	var agentCandidates []Finding
+	agentRan := false
+	aiMode := "deterministic-only"
+	if aiStatus == "unreachable" || aiStatus == "not-configured" {
+		aiMode = "ai-unavailable"
+	}
+	var chatter AIChatter
+	if opts.Chatter != nil {
+		chatter = opts.Chatter
+	} else if aiStatus == "ok" {
+		chatter = ai
+	}
+	if !opts.NoAI && !opts.NoAgent && chatter != nil {
+		catalog := opts.Catalog
+		if catalog == nil {
+			catalog = DefaultCatalog()
+		}
+		var approver Approver
+		switch {
+		case opts.Approver != nil:
+			approver = opts.Approver
+		case opts.AutoApprove:
+			approver = AutoApprover{Sensitive: opts.ApproveSensitive || opts.ApproveFrida}
+		default:
+			in := opts.Stdin
+			if in == nil {
+				in = os.Stdin
+			}
+			approver = &InteractiveApprover{In: in}
+		}
+		uiTexts, _ := UISummary(lastUI)
+		var flagged []string
+		for _, ln := range strings.Split(logcat, "\n") {
+			if sensitiveLogRe.MatchString(ln) || cleartextURLRe.MatchString(ln) || sqlErrorRe.MatchString(ln) {
+				flagged = append(flagged, clip(strings.TrimSpace(ln), 160))
+				if len(flagged) >= 6 {
+					break
+				}
+			}
+		}
+		initialState := fmt.Sprintf("package=%s version=%s targetSdk=%s debuggable=%v allowBackup=%v cleartext=%v exported=%d permissions=%d\nVisible UI texts: %s\nFlagged logcat lines (redacted, app-filtered): %s\nStorage listing (run-as names): %s",
+			info.Package, info.VersionName, info.SDKTarget, ptrBool(info.Debuggable), ptrBool(info.AllowBackup), ptrBool(info.CleartextTraffic), info.ExportedCount, len(info.Permissions),
+			strings.Join(uiTexts, " | "), strings.Join(flagged, " | "), clip(sess.Redact(appData), 800))
+		initialState = sess.Redact(initialState)
+		env := &TestEnv{ADB: adb, Sess: sess, Info: info, FridaApproved: opts.ApproveFrida || opts.ApproveSensitive}
+		sess.RecordEvent("ai_session_start", "", fmt.Sprintf("supervised AI testing agent starting (maxTurns=%d, autoApprove=%v)", maxTurnsOr(opts.MaxTurns), opts.AutoApprove))
+		fmt.Println("\n── Supervised AI testing session ───────────────────────────")
+		fmt.Println("  The AI proposes approved catalog tests; each requires operator approval.")
+		results, cands, loopStatus := RunAgentLoop(ctx, sess, chatter, approver, catalog, env, AgentLoopConfig{
+			MaxTurns: opts.MaxTurns, MaxCostUSD: opts.AI.MaxCostUSD, UserContext: userContext, initialState: initialState,
+		}, nil)
+		testResults = results
+		agentCandidates = cands
+		agentRan = true
+		if loopStatus == "ai-unavailable" {
+			aiMode = "ai-unavailable"
+			aiStatus = "unreachable"
+			sess.Logf("AI-driven testing could NOT be performed to completion (see events); deterministic analysis continues and is labeled as such")
+		} else {
+			aiMode = "supervised-ai-agent"
+		}
+		sess.RecordEvent("ai_session_end", "", fmt.Sprintf("agent loop finished: %s, %d tests executed, %d candidate findings", loopStatus, len(results), len(cands)))
+	} else if !opts.NoAI && !opts.NoAgent && chatter == nil {
+		sess.Logf("AI-driven testing could NOT be performed: AI provider %s (configure a key with ./andtex configure); deterministic analysis only, not presented as AI testing", aiStatus)
+		sess.RecordEvent("ai_error", "", "AI-driven testing unavailable: "+aiStatus)
+	} else if opts.NoAgent && aiStatus == "ok" {
+		aiMode = "reviewer-no-agent (--no-agent: AI final-interpretation only)"
+	}
+
 	// 5. Deterministic evidence rules.
 	evKinds := map[string][]string{}
 	evFor := func(kind string) string {
@@ -291,11 +379,41 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 			Remediation: "Ensure password fields use password inputType with masking.", Limitations: "Heuristic on hierarchy text; masked fields may still expose hint text.", Source: "deterministic",
 		})
 	}
-	sess.Logf("deterministic rules produced %d findings", len(findings))
+	// Merge AI candidate findings from supervised tests: validated against
+	// the live evidence index already; corroboration by a deterministic
+	// verified rule on the same evidence may raise one to verified
+	// insecure-configuration, never above potential on AI word alone.
+	if len(agentCandidates) > 0 {
+		detByEv := map[string]Verification{}
+		for _, f := range findings {
+			for _, r := range f.EvidenceRefs {
+				detByEv[r] = f.Verification
+			}
+		}
+		for _, f := range agentCandidates {
+			corroborated := false
+			for _, r := range f.EvidenceRefs {
+				if detByEv[r] == Verified {
+					corroborated = true
+				}
+			}
+			if corroborated {
+				f.Source = "ai-corroborated"
+				f.Verification = Verified
+				f.Classification = "verified_insecure_configuration"
+				f.Limitations = strings.TrimSpace(f.Limitations + " Corroborated by a deterministic verified rule on the same evidence.")
+			}
+			findings = append(findings, f)
+		}
+		sess.Logf("merged %d AI candidate finding(s) from supervised tests (validated, corroboration-checked)", len(agentCandidates))
+	}
+	sess.Logf("deterministic rules produced %d findings total", len(findings))
 
-	// 6. AI interpretation (validated; cannot invent evidence).
+	// 6. Legacy reviewer interpretation — ONLY when the agent loop did not
+	// run (--no-agent). In agent mode the AI already participated during
+	// testing; a second free-form pass would be redundant cost.
 	aiInterpretation := ""
-	if aiStatus == "ok" {
+	if aiStatus == "ok" && !agentRan && opts.Chatter == nil {
 		summary := buildEvidenceSummary(sess, info, findings)
 		if kc := KnowledgeContext("cleartext credentials storage logging crypto backup"); kc != "" {
 			summary += "\n\nARTEX knowledge pack context (reference only):\n" + clip(kc, 4000)
@@ -350,6 +468,7 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 		}
 	}
 
+	ApplyClassification(findings)
 	AssignIDs(findings)
 
 	// 7. Coverage.
@@ -373,19 +492,34 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 	}
 	sess.Logf("session cleanup: force-stopped %s", info.Package)
 
+	usage := ai.Usage
+	if opts.Chatter != nil {
+		usage = opts.Chatter.UsageSnapshot()
+	} else if chatter != nil {
+		usage = chatter.UsageSnapshot()
+	}
+	sess.RecordEvent("reporting", "", fmt.Sprintf("generating final report (aiMode=%s, tests=%d, findings=%d)", aiMode, len(testResults), len(findings)))
 	res := &Result{
 		SessionID: sessionID, ToolVersion: Version, StartedAt: started.Format(time.RFC3339),
 		FinishedAt: time.Now().Format(time.RFC3339), APK: info, Device: opts.Device,
 		Emulator:   fmt.Sprintf("sdk=%s abi=%s model=%s", adb.Prop(ctx, "ro.build.version.sdk"), adb.Prop(ctx, "ro.product.cpu.abi"), adb.Prop(ctx, "ro.product.model")),
-		AIProvider: opts.AI.Provider, AIModel: opts.AI.Model, Capability: capv, AIStatus: aiStatus,
-		Usage: ai.Usage, Findings: findings, Coverage: coverage, Evidence: sess.Evidence(),
+		AIProvider: opts.AI.Provider, AIModel: opts.AI.Model, Capability: capv, AIStatus: aiStatus, AIMode: aiMode,
+		Usage: usage, Findings: findings, Coverage: coverage, Evidence: sess.Evidence(),
 		Errors: errs, OutputDir: sessDir, AIInterpretation: aiInterpretation,
+		Events: sess.Events(), TestResults: testResults,
 	}
 	if err := WriteReports(sess, res); err != nil {
 		return res, fmt.Errorf("write reports: %w", err)
 	}
 	PrintTerminalSummary(res)
 	return res, nil
+}
+
+func maxTurnsOr(n int) int {
+	if n <= 0 {
+		return 6
+	}
+	return n
 }
 
 func refsOr(ids []string) []string {

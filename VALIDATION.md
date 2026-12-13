@@ -121,6 +121,48 @@ ready`; SharedPreferences hook class-name differs on API 31 and is
 recorded gracefully). No `sk-or-` key material in report.md/report.json/
 analysis.log.
 
+## v0.2 supervised AI agent validation
+
+Mock-provider regression tests (`go test ./andtexcore/`, passing) prove the
+loop mechanics independent of any live provider/emulator: the mock AI is
+called to *propose* a catalog test before execution, receives the
+executor's sanitized observation content for *evaluation*, and stops
+confirmed via ordered session events
+(`ai_observation → ai_proposal → operator_approve → test_execution →
+test_result → ai_evaluation`). Non-catalog proposals and operator
+rejections never execute; Frida spawn/gadget failure output classifies as
+`failed`, not success; `allowBackup` classifies as
+`verified_insecure_configuration`, not a verified vulnerability.
+
+Live agent benchmark runs (emulator-5556, API 31, model
+`nvidia/nemotron-3.5-super-vl:free`, `--auto-approve --approve-sensitive`,
+2026-12-14 ~01:11-01:31 local; earlier same-day runs hit OpenRouter's 429
+free-tier daily limit and correctly took the labeled `ai-unavailable`
+path, after which the operator replaced the API key):
+
+- **InsecureBankV2** (`ai_mode: supervised-ai-agent`, events=19): AI
+  proposed and executed `runtime-permissions` then `manifest-review`,
+  evaluated both (0 candidate findings). Findings: debuggable +
+  allowBackup = verified insecure configuration, exported = potential.
+  Tokens in=5619 out=23868, $0.
+- **AndroGoat** (`owasp.sat.agoat`, events=23): AI executed
+  `runtime-permissions` + `manifest-review` (x2). Same finding shape as
+  InsecureBankV2. A first run executed 0 tests - the reasoning model
+  returned empty/truncated JSON (recorded as `ai_error` events); a
+  catalog-guided salvage path was added (unit-tested) and the re-run
+  executed tests normally.
+- **Fossify Clock** (comparison, events=24): AI repeatedly proposed
+  `manifest-review` (salvaged); findings: allowBackup (verified config) +
+  exported (potential) - **no verified vulnerabilities** and no AI
+  candidate findings, as expected for a benign open-source app.
+
+Model-quality limitations observed live: `nemotron-3.5-super-vl:free`
+spends ~25k reasoning tokens per run, often replies non-strict-JSON
+(salvage recovers the named catalog test; operator gate still applies),
+and tends to re-propose `manifest-review`. A stricter-JSON model would
+propose more varied tests; the loop, approvals, evidence, and honesty
+guarantees are model-independent.
+
 ## Known limitations confirmed by validation
 
 - Login-field hints are not in uiautomator `text`; tap by resource-id

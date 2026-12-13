@@ -95,6 +95,28 @@ All in the new `andtexcore` package + `cmd/andtex` binary:
 | Analysis orchestration | `andtexcore/analyze.go` | Supervised pipeline: validate → AI capability/connectivity → install → launch → timed observation (UI/screenshots/logcat/process) → deterministic rules → validated AI interpretation (AI-only findings capped at "potential"; corroboration by a deterministic rule on the same evidence may raise to verified) → cleanup → reports. |
 | Reporting | `andtexcore/report.go` | Terminal summary grouped by severity; `report.json`, `report.md`, `analysis.log`, `session.json`, `evidence/` per session; secrets redacted; empty-result sessions state so explicitly. |
 
+## 5b. v0.2 addendum — supervised AI testing agent (mandatory redesign)
+
+**Why v0.1 was insufficient:** the AI was called once, after deterministic
+rules, with an evidence index (IDs/labels/sizes). That is an AI *reporting*
+wrapper — explicitly rejected by the v0.2 requirements.
+
+**What changed (all additive, ARTEX provider layer untouched):**
+
+| Component | File | Role |
+|---|---|---|
+| Agent loop | `andtexcore/agent.go` | observe → propose → approve → execute → evaluate, bounded by max-turns and cost ceiling. `AIChatter` interface (production: ARTEX-backed `AIClient`; tests: scripted mock). Approvers: interactive stdin (default-deny on EOF) / `AutoApprover` (explicit `--auto-approve`). |
+| Approved catalog | `andtexcore/catalog.go` | 8 fixed executors (`observe-ui`, `collect-logcat`, `storage-listing`, `runtime-permissions`, `manifest-review`, `restart-app`, `ui-tap`*, `frida-observe`*; *sensitive). Structured `TestResult` statuses; Frida success is classified from output content (`ClassifyFridaOutput`), so spawn/gadget failures report `failed`. AI supplies only a catalog `test_id` (+ validated tap target, shell metachars stripped) — never commands. |
+| Session history | `andtexcore/evidence.go` (`SessionEvent`), `events.jsonl` | Machine-readable ordering proof of AI participation; also embedded in `report.json` and rendered as the report timeline. |
+| Classification | `andtexcore/findings.go` (`ApplyClassification`) | `verified_vulnerability` requires direct runtime proof + corroboration; proven config facts are `verified_insecure_configuration`; patterns/AI-only are `potential_vulnerability`. |
+| Analyze wiring | `andtexcore/analyze.go` | Agent loop runs after baseline observation and before deterministic rules/reporting; final free-form AI interpretation now only runs in explicit `--no-agent` reviewer mode. Provider failure sets `ai_mode: ai-unavailable` and is logged/recorded, never hidden. |
+
+**Acceptance tests** (`andtexcore/agent_test.go`): mock-AI loop proving
+proposal→approval→execution→evaluation ordering with real observation
+content in prompts; non-catalog and operator-rejected proposals never
+execute; Frida failure output ≠ success; classification separation;
+catalog shape/sensitive marking.
+
 ## 6. Technical justification summary
 
 1. **Reuse where the abstraction fits** (provider, knowledge, redaction,

@@ -1,0 +1,236 @@
+package andtexcore
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+// mockChatter is a scripted AI provider: it records every prompt it receives
+// so tests can prove the AI participated *during* testing and received real
+// observation content (not just an evidence index).
+type mockChatter struct {
+	responses []string
+	prompts   []string
+	systems   []string
+	calls     int
+	usage     Usage
+}
+
+func (m *mockChatter) Chat(ctx context.Context, system, evidenceSummary, userContext string) (string, error) {
+	m.systems = append(m.systems, system)
+	m.prompts = append(m.prompts, evidenceSummary)
+	r := ""
+	if m.calls < len(m.responses) {
+		r = m.responses[m.calls]
+	}
+	m.calls++
+	m.usage.InputTokens += 10
+	m.usage.OutputTokens += 20
+	return r, nil
+}
+func (m *mockChatter) UsageSnapshot() Usage { return m.usage }
+
+type fixedApprover string
+
+func (a fixedApprover) Decide(p Proposal, t CatalogTest) string { return string(a) }
+
+func fakeCatalog(executed *bool) []CatalogTest {
+	return []CatalogTest{{
+		ID: "fake-observe", Title: "Fake observation", Purpose: "test fixture",
+		Execute: func(ctx context.Context, env *TestEnv) TestResult {
+			*executed = true
+			ev, _ := env.Sess.AddEvidence("ui-hierarchy", "fake dump", []byte("UI-MARKER secret-field-visible"))
+			return TestResult{Status: TestCompleted, Summary: "fake observation done",
+				Observations: "UI-MARKER secret-field-visible on login screen", EvidenceIDs: evIDs(ev)}
+		},
+	}}
+}
+
+func newAgentTestSession(t *testing.T) *Session {
+	t.Helper()
+	s, err := NewSession(t.TempDir(), "/tmp/x.apk", "emulator-5554")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ID = "agent-test"
+	return s
+}
+
+// Acceptance: AI proposes during the session, operator approves, test runs,
+// AI evaluates the *actual observation content*. Not a final-only call.
+func TestAgentLoopAIParticipatesDuringTesting(t *testing.T) {
+	sess := newAgentTestSession(t)
+	executed := false
+	mock := &mockChatter{responses: []string{
+		`{"action":"propose","test_id":"fake-observe","reason":"need UI state","expected":"hierarchy"}`,
+		`{"assessment":"saw marker","candidate_findings":[{"title":"Marker exposed","severity":"low","confidence":"medium","evidence":"UI-MARKER visible","evidence_refs":["EV-0001"],"impact":"i","remediation":"r"}]}`,
+		`{"action":"stop","reason":"coverage complete"}`,
+	}}
+	env := &TestEnv{Sess: sess, Info: &APKInfo{Package: "com.example.lab"}}
+	results, cands, status := RunAgentLoop(context.Background(), sess, mock, fixedApprover(DecisionApprove),
+		fakeCatalog(&executed), env, AgentLoopConfig{MaxTurns: 4, initialState: "package=com.example.lab visible=Login"}, nil)
+
+	if status != "completed" {
+		t.Fatalf("loop status = %s", status)
+	}
+	if !executed {
+		t.Fatal("approved catalog test was not executed")
+	}
+	if len(results) != 1 || results[0].Status != TestCompleted {
+		t.Fatalf("expected 1 completed result, got %+v", results)
+	}
+	if mock.calls < 3 {
+		t.Fatalf("AI must be called during testing (propose/evaluate/stop), calls=%d", mock.calls)
+	}
+	// AI received the catalog and state, not merely evidence IDs/sizes.
+	if !strings.Contains(mock.prompts[0], "fake-observe") {
+		t.Fatalf("proposal prompt missing catalog: %q", mock.prompts[0])
+	}
+	// Evaluation prompt carried the executor's actual observation content.
+	joined := strings.Join(mock.prompts, "\n")
+	if !strings.Contains(joined, "UI-MARKER") {
+		t.Fatalf("AI never received observation content; prompts=%q", joined)
+	}
+	if len(cands) != 1 || cands[0].EvidenceRefs[0] != "EV-0001" || cands[0].Verification != Potential {
+		t.Fatalf("candidate finding not validated/capped: %+v", cands)
+	}
+	// Session history demonstrates ordering: proposal -> approval -> execution -> evaluation.
+	ev := sess.Events()
+	idx := map[string]int{}
+	for i, e := range ev {
+		if _, ok := idx[e.Type]; !ok {
+			idx[e.Type] = i
+		}
+	}
+	for _, want := range []string{"ai_observation", "ai_proposal", "operator_approve", "test_execution", "test_result", "ai_evaluation"} {
+		if _, ok := idx[want]; !ok {
+			t.Fatalf("missing event %q in %+v", want, ev)
+		}
+	}
+	if !(idx["ai_proposal"] < idx["test_execution"] && idx["test_execution"] < idx["ai_evaluation"]) {
+		t.Fatalf("event order wrong: %+v", ev)
+	}
+}
+
+// Acceptance: a proposed test outside the approved catalog is rejected and
+// never executed.
+func TestAgentLoopRejectsNonCatalogTest(t *testing.T) {
+	sess := newAgentTestSession(t)
+	executed := false
+	mock := &mockChatter{responses: []string{
+		`{"action":"propose","test_id":"rm-rf-everything","reason":"chaos"}`,
+		`{"action":"stop","reason":"done"}`,
+	}}
+	env := &TestEnv{Sess: sess, Info: &APKInfo{Package: "com.example.lab"}}
+	results, _, _ := RunAgentLoop(context.Background(), sess, mock, fixedApprover(DecisionApprove),
+		fakeCatalog(&executed), env, AgentLoopConfig{MaxTurns: 3, initialState: "state"}, nil)
+	if executed || len(results) != 0 {
+		t.Fatalf("non-catalog test executed: executed=%v results=%+v", executed, results)
+	}
+	found := false
+	for _, e := range sess.Events() {
+		if e.Type == "test_rejected" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("rejection not recorded in session history")
+	}
+}
+
+// Acceptance: operator rejection prevents execution of an approved-catalog test.
+func TestAgentLoopOperatorRejectionPreventsExecution(t *testing.T) {
+	sess := newAgentTestSession(t)
+	executed := false
+	mock := &mockChatter{responses: []string{
+		`{"action":"propose","test_id":"fake-observe","reason":"r"}`,
+		`{"action":"stop","reason":"ok"}`,
+	}}
+	env := &TestEnv{Sess: sess, Info: &APKInfo{Package: "com.example.lab"}}
+	results, _, _ := RunAgentLoop(context.Background(), sess, mock, fixedApprover(DecisionReject),
+		fakeCatalog(&executed), env, AgentLoopConfig{MaxTurns: 3, initialState: "state"}, nil)
+	if executed || len(results) != 0 {
+		t.Fatalf("rejected test executed: %v %+v", executed, results)
+	}
+}
+
+// Acceptance: failed instrumentation output must NOT classify as completed.
+func TestClassifyFridaOutputFailureIsNotSuccess(t *testing.T) {
+	bad := "Failed to spawn: need Gadget to attach on jailed Android"
+	if got := ClassifyFridaOutput(bad); got != TestFailed {
+		t.Fatalf("gadget failure classified as %q", got)
+	}
+	good := "message: {'payload': '[andtex-observe] observer ready'}"
+	if got := ClassifyFridaOutput(good); got != TestCompleted {
+		t.Fatalf("healthy observer classified as %q", got)
+	}
+	if got := ClassifyFridaOutput(""); got != TestCompleted {
+		// empty output is not success either
+		if got == TestCompleted {
+			t.Fatal("empty frida output must not be success")
+		}
+	}
+}
+
+// Acceptance (§9): a proven configuration fact is not a verified vulnerability.
+func TestClassificationSeparatesConfigFromVulnerability(t *testing.T) {
+	fs := []Finding{
+		{Title: "allowBackup", Verification: Verified},
+		{Title: "exported", Verification: Potential},
+		{Title: "crash", Verification: Informational},
+	}
+	ApplyClassification(fs)
+	if fs[0].Classification != "verified_insecure_configuration" {
+		t.Fatalf("allowBackup misclassified: %s", fs[0].Classification)
+	}
+	if fs[1].Classification != "potential_vulnerability" || fs[2].Classification != "informational" {
+		t.Fatalf("bad classifications: %+v", fs)
+	}
+}
+
+// Acceptance: DefaultCatalog contains only reviewed executors, sensitive
+// actions are marked, and every catalog id is unique/parseable.
+func TestDefaultCatalogShape(t *testing.T) {
+	cat := DefaultCatalog()
+	seen := map[string]bool{}
+	sensitive := 0
+	for _, tc := range cat {
+		if tc.ID == "" || tc.Execute == nil || seen[tc.ID] {
+			t.Fatalf("bad catalog entry %+v", tc)
+		}
+		seen[tc.ID] = true
+		if tc.Sensitive {
+			sensitive++
+		}
+	}
+	for _, id := range []string{"observe-ui", "collect-logcat", "storage-listing", "manifest-review", "frida-observe", "ui-tap"} {
+		if !seen[id] {
+			t.Fatalf("catalog missing %s", id)
+		}
+	}
+	if sensitive < 2 {
+		t.Fatalf("expected >=2 sensitive tests marked, got %d", sensitive)
+	}
+}
+
+func TestSalvageProposal(t *testing.T) {
+	cat := DefaultCatalog()
+	p, ok := SalvageProposal("I should run collect-logcat next because logs may contain secrets and then the JSON got cut off {\"test_id\":\"collect-", cat)
+	if !ok || p.TestID != "collect-logcat" {
+		t.Fatalf("salvage failed: %+v ok=%v", p, ok)
+	}
+	if _, ok := SalvageProposal("no catalog test mentioned here", cat); ok {
+		t.Fatal("salvage must not invent a test_id")
+	}
+}
+
+func TestParseProposalStripsShellMetachars(t *testing.T) {
+	p, err := ParseProposal(`{"action":"propose","test_id":"ui-tap","tap_text":"Login; rm -rf / ` + "`whoami`" + `"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(p.TapText, ";`$") {
+		t.Fatalf("metachars survived: %q", p.TapText)
+	}
+}

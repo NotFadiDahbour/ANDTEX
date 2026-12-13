@@ -1,6 +1,15 @@
-# ANDTEX — Android Dynamic Security Analysis Framework
+# ANDTEX — Supervised AI-Driven Android Security Testing Agent
 
 **Evidence-backed Android runtime security analysis from the command line.**
+
+> **ANDTEX v0.2 is an AI testing agent, not an AI reporting tool.** The AI
+> examines sanitized runtime observations, proposes tests from an approved
+> catalog, the operator approves each one, fixed executors run it, and the
+> structured result goes back to the AI for evaluation — a supervised loop
+> for the whole session. Reporting is the final stage, not the AI's job
+> description. If no AI provider is reachable, the session says so
+> explicitly (`ai_mode: ai-unavailable`) instead of silently presenting
+> deterministic analysis as AI testing.
 
 ANDTEX installs an APK into a designated Android Studio Emulator, launches
 it, and collects real runtime evidence (logcat, UI hierarchy, screenshots,
@@ -54,7 +63,11 @@ content-addressed artifacts (SHA-256) referenced by every finding.
 --type-text <text>      lab text typed after the tap at the same position (repeatable, operator-supplied)
 --frida <script.js>     frida script (requires --approve-frida; size-capped)
 --approve-frida         human approval for instrumented checks
---no-ai                 deterministic evidence analysis only
+--no-ai                 skip AI entirely (deterministic only)
+--no-agent              disable the supervised testing agent (legacy reviewer mode)
+--auto-approve          pre-approve AI-proposed catalog tests (scripted lab runs)
+--approve-sensitive     pre-approve sensitive tests (frida-observe, ui-tap)
+--max-turns <n>         max supervised agent turns (default 6)
 --uninstall             uninstall the APK after analysis
 -v                      verbose logging
 ```
@@ -91,6 +104,35 @@ ANDTEX detects model capabilities from the provider catalog (vision,
 context window, pricing) before analyzing. Text-only models receive textual
 evidence; vision-capable models may additionally be given screenshots by
 the operator. Token usage and estimated cost are tracked per session.
+
+## Supervised AI testing workflow (v0.2)
+
+```
+install + launch → baseline observations → ┌─────────────────────────────┐
+                                           │ AI OBSERVES sanitized state │
+                                           │ AI PROPOSES catalog test    │
+                                           │ OPERATOR approves/rejects   │
+                                           │ TEST executes (fixed code)  │
+                                           │ AI EVALUATES result         │
+                                           └──────────────┬──────────────┘
+                              loop (max-turns) ───────────┘
+deterministic rules over all evidence → corroboration → final report
+```
+
+Approved catalog: `observe-ui`, `collect-logcat`, `storage-listing`,
+`runtime-permissions`, `manifest-review` (static, labeled as such),
+`restart-app`, `ui-tap` (sensitive), `frida-observe` (sensitive, reviewed
+read-only). The AI receives actual sanitized observation excerpts — never
+just an evidence index — inside `<untrusted_*>` envelopes, with token/cost
+budgets. Every step is recorded in `events.jsonl` and the report timeline
+(`ai_observation → ai_proposal → operator_* → test_execution →
+test_result → ai_evaluation`). Interactive approval is the default;
+`--auto-approve` is the explicit scripted-lab mode. Findings are
+classified as `verified_vulnerability`,
+`verified_insecure_configuration` (e.g. debuggable/allowBackup facts — not
+proof of exploitation), `potential_vulnerability`, `informational`, or
+`not_assessed`. Failed instrumentation (e.g. Frida gadget errors) is
+reported as `failed`, never as success.
 
 ## How findings stay honest
 
