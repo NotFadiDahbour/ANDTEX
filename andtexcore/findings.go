@@ -1,0 +1,283 @@
+package andtexcore
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Severity levels, ordered as in the original ARTEX report package
+// (report/report.go sevRank): critical > high > medium > low > informational.
+type Severity string
+
+const (
+	SevCritical      Severity = "critical"
+	SevHigh          Severity = "high"
+	SevMedium        Severity = "medium"
+	SevLow           Severity = "low"
+	SevInformational Severity = "informational"
+)
+
+func SeverityRank(s string) int {
+	switch strings.ToLower(strings.TrimSpace(string(s))) {
+	case "critical":
+		return 0
+	case "high":
+		return 1
+	case "medium":
+		return 2
+	case "low":
+		return 3
+	default:
+		return 4
+	}
+}
+
+// Verification statuses. A finding is "verified" only when deterministic
+// ANDTEX checks (or corroborated evidence) prove it from collected artifacts;
+// AI interpretation alone can never raise a finding above "potential".
+type Verification string
+
+const (
+	Verified      Verification = "verified"
+	Potential     Verification = "potential"
+	Informational Verification = "informational"
+	Failed        Verification = "failed_check"
+	Incomplete    Verification = "incomplete_check"
+	Unsupported   Verification = "unsupported_check"
+)
+
+// Finding is one evidence-backed result. Field set follows the ANDTEX spec
+// §11; EvidenceRefs must resolve to collected evidence IDs.
+type Finding struct {
+	ID           string       `json:"id"`
+	Title        string       `json:"title"`
+	Severity     Severity     `json:"severity"`
+	Confidence   string       `json:"confidence"` // high|medium|low
+	OWASP        string       `json:"owasp_mobile_top10"`
+	MASVS        string       `json:"masvs"`
+	CWE          string       `json:"cwe,omitempty"`
+	Description  string       `json:"description"`
+	Evidence     string       `json:"evidence_summary"`
+	EvidenceRefs []string     `json:"evidence_refs"`
+	Verification Verification `json:"verification_status"`
+	Impact       string       `json:"security_impact"`
+	Remediation  string       `json:"remediation"`
+	Limitations  string       `json:"limitations,omitempty"`
+	Source       string       `json:"source"` // deterministic | ai-corroborated | ai
+}
+
+type CoverageItem struct {
+	Area     string `json:"area"`
+	Status   string `json:"status"` // assessed|partial|not-assessed|unsupported
+	Evidence string `json:"evidence,omitempty"`
+	Note     string `json:"note,omitempty"`
+}
+
+func SortFindings(fs []Finding) {
+	sort.SliceStable(fs, func(i, j int) bool {
+		if SeverityRank(string(fs[i].Severity)) != SeverityRank(string(fs[j].Severity)) {
+			return SeverityRank(string(fs[i].Severity)) < SeverityRank(string(fs[j].Severity))
+		}
+		return fs[i].ID < fs[j].ID
+	})
+}
+
+func sha256Reader(r io.Reader) (string, error) {
+	h := sha256.New()
+	if _, err := io.Copy(h, r); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// svcSensitiveInLogs etc. patterns for deterministic logcat rules.
+var (
+	sensitiveLogRe = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|credential)\b\s*[:=]\s*\S{3,}`)
+	cleartextURLRe = regexp.MustCompile(`\bhttp://[^\s"'<>]+`)
+	sqlErrorRe     = regexp.MustCompile(`(?i)(SQLITE_ERROR|SQLiteException|syntax error near|database is locked)`)
+	stackTraceRe   = regexp.MustCompile(`^\s*at\s+[\w.$]+\(`)
+	cryptoWeakRe   = regexp.MustCompile(`(?:DES/ECB|AES/ECB|MD5|SHA1PRNG|TrustManager|HostnameVerifier|ALLOW_ALL_HOSTNAME)`)
+)
+
+// deterministicFindings evaluates fixed, reviewed rules over collected
+// evidence only. It never invents evidence: every rule cites an evidence ID
+// actually recorded in the session.
+func deterministicFindings(info *APKInfo, evKinds map[string][]string, logcat string, appData string, appDataErr error, evFor func(kind string) string) []Finding {
+	var out []Finding
+	add := func(f Finding) { out = append(out, f) }
+	manifestEV := evFor("manifest")
+	badgingEV := evFor("apk-metadata")
+
+	if info.Debuggable != nil && *info.Debuggable {
+		add(Finding{
+			Title: "Application is debuggable (android:debuggable=true)", Severity: SevHigh, Confidence: "high",
+			OWASP: "M7: Insufficient Binary Protections", MASVS: "MASVS-RESILIENCE-1", CWE: "CWE-489",
+			Description: "The installed APK declares android:debuggable=true, permitting JDWP/run-as debugging and exposing app-private data to local tooling.",
+			Evidence:    "aapt dump xmltree AndroidManifest.xml shows android:debuggable=true in the application element.", EvidenceRefs: []string{manifestEV},
+			Verification: Verified, Impact: "Local attacker with device/debug access can read app-private storage and runtime memory.",
+			Remediation: "Set android:debuggable=false (or remove it) in release builds.", Source: "deterministic",
+		})
+	}
+	if info.AllowBackup != nil && *info.AllowBackup {
+		add(Finding{
+			Title: "Application data is backup-extractable (android:allowBackup=true)", Severity: SevMedium, Confidence: "high",
+			OWASP: "M2: Insecure Data Storage", MASVS: "MASVS-STORAGE-1", CWE: "CWE-200",
+			Description: "android:allowBackup=true allows adb backup / cloud backup extraction of application-private data.",
+			Evidence:    "aapt dump xmltree AndroidManifest.xml shows android:allowBackup=true.", EvidenceRefs: []string{manifestEV},
+			Verification: Verified, Impact: "Copies of SharedPreferences/databases may leave the device via backup channels.",
+			Remediation: "Set allowBackup=false or define backup rules excluding sensitive data (fullBackupContent / dataExtractionRules).", Source: "deterministic",
+		})
+	}
+	if info.CleartextTraffic != nil && *info.CleartextTraffic {
+		add(Finding{
+			Title: "Cleartext HTTP traffic permitted (android:usesCleartextTraffic=true)", Severity: SevHigh, Confidence: "high",
+			OWASP: "M5: Insecure Communication", MASVS: "MASVS-NETWORK-1", CWE: "CWE-319",
+			Description: "The application explicitly permits cleartext HTTP, exposing transmitted data to network observers.",
+			Evidence:    "aapt dump xmltree AndroidManifest.xml shows android:usesCleartextTraffic=true.", EvidenceRefs: []string{manifestEV},
+			Verification: Verified, Impact: "Credentials/tokens sent over HTTP can be intercepted or modified in transit on untrusted networks.",
+			Remediation: "Remove usesCleartextTraffic, require HTTPS, and pin a network security config.", Source: "deterministic",
+		})
+	}
+	if info.ExportedCount > 0 {
+		add(Finding{
+			Title: "Exported application components", Severity: SevLow, Confidence: "medium",
+			OWASP: "M3: Insecure Authentication / M8: Security Misconfiguration", MASVS: "MASVS-PLATFORM-1", CWE: "CWE-926",
+			Description:  "One or more activities/services/receivers/providers are exported (android:exported=true) and reachable by other apps.",
+			Evidence:     itoa(info.ExportedCount) + " exported=true entries in the manifest xmltree.",
+			EvidenceRefs: []string{manifestEV},
+			Verification: Potential, Impact: "Other applications can invoke exported components; risk depends on per-component input validation (not proven dynamically here).",
+			Remediation: "Export only components that need it; gate with signatures/permissions and validate all intent input.",
+			Limitations: "Dynamic invocation of exported components was not exercised; counted statically from the manifest.",
+			Source:      "deterministic",
+		})
+	}
+	// Logcat rules.
+	logEV := evFor("logcat")
+	if logEV != "" && logcat != "" {
+		seen := map[string]bool{}
+		var sensHits, httpHits, sqlHits []string
+		lines := 0
+		for _, ln := range strings.Split(logcat, "\n") {
+			lines++
+			key := clip(RedactText(strings.TrimSpace(ln)), 160)
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			if sensitiveLogRe.MatchString(ln) && len(sensHits) < 5 {
+				sensHits = append(sensHits, key)
+			}
+			if cleartextURLRe.MatchString(ln) && len(httpHits) < 5 {
+				httpHits = append(httpHits, key)
+			}
+			if sqlErrorRe.MatchString(ln) && len(sqlHits) < 3 {
+				sqlHits = append(sqlHits, key)
+			}
+		}
+		if len(sensHits) > 0 {
+			add(Finding{
+				Title: "Sensitive-looking values in runtime logs", Severity: SevHigh, Confidence: "medium",
+				OWASP: "M2: Insecure Data Storage", MASVS: "MASVS-STORAGE-2", CWE: "CWE-532",
+				Description: "Logcat lines matching credential names (password/token/secret/api-key assignments) were observed during the session.",
+				Evidence:    "Logcat excerpts (redacted): " + strings.Join(sensHits, " | "), EvidenceRefs: []string{logEV},
+				Verification: Potential, Impact: "Anyone with log access (adb, bug reports, other apps on old APIs) may recover credentials.",
+				Remediation: "Remove credential logging; scrub tokens before logging in release builds.",
+				Limitations: "Pattern-based: matched names/assignments, values were redacted before reporting.", Source: "deterministic",
+			})
+		}
+		if len(httpHits) > 0 {
+			add(Finding{
+				Title: "Cleartext HTTP URLs observed in runtime logs", Severity: SevMedium, Confidence: "medium",
+				OWASP: "M5: Insecure Communication", MASVS: "MASVS-NETWORK-1", CWE: "CWE-319",
+				Description: "Runtime log lines referenced http:// URLs during execution.",
+				Evidence:    "Logcat excerpts: " + strings.Join(httpHits, " | "), EvidenceRefs: []string{logEV},
+				Verification: Potential, Impact: "If these requests carry sensitive data they are interceptable; payload content was not captured.",
+				Remediation: "Use HTTPS everywhere; remove cleartext endpoints.", Source: "deterministic",
+			})
+		}
+		if len(sqlHits) > 0 {
+			add(Finding{
+				Title: "Database/SQLite errors exposed in logs", Severity: SevLow, Confidence: "medium",
+				OWASP: "M9: Reverse Engineering / M8: Security Misconfiguration", MASVS: "MASVS-CODE-5", CWE: "CWE-209",
+				Description: "SQLite exception/error lines appeared in logcat, potentially leaking schema/query detail.",
+				Evidence:    "Logcat excerpts: " + strings.Join(sqlHits, " | "), EvidenceRefs: []string{logEV},
+				Verification: Potential, Impact: "Error detail aids schema reconstruction; no injection was attempted or proven.",
+				Remediation: "Handle DB errors generically; log minimal detail in release builds.", Source: "deterministic",
+			})
+		}
+	}
+	// App-private storage listing (names only).
+	if appDataErr == nil && strings.TrimSpace(appData) != "" {
+		low := strings.ToLower(appData)
+		names := []string{"password", "token", "secret", "credential", "session", "auth"}
+		var hits []string
+		for _, n := range names {
+			if strings.Contains(low, n) {
+				hits = append(hits, n)
+			}
+		}
+		if len(hits) > 0 {
+			add(Finding{
+				Title: "Credential-suggestive files in app-private storage listing", Severity: SevMedium, Confidence: "low",
+				OWASP: "M2: Insecure Data Storage", MASVS: "MASVS-STORAGE-1", CWE: "CWE-922",
+				Description: "run-as listing of shared_prefs/databases/files contained names suggesting stored credentials/sessions: " + strings.Join(hits, ", ") + ". Contents were not read.",
+				Evidence:    "run-as ls output recorded as runtime evidence.", EvidenceRefs: []string{evFor("runtime")},
+				Verification: Potential, Impact: "If secrets are stored unencrypted in app-private files they may survive/backup/leak.",
+				Remediation: "Use EncryptedSharedPreferences/Android Keystore; avoid plaintext credential files.",
+				Limitations: "File names only; encryption status not established dynamically.", Source: "deterministic",
+			})
+		}
+	}
+	_ = badgingEV
+	sortFindingsStable(out)
+	return out
+}
+
+func evForKind(m map[string][]string, kind string, _ int) []string { return m[kind] }
+
+func spaceJoin(s string) string {
+	if s == "" {
+		return ""
+	}
+	return " (" + s + ")"
+}
+func intToStr(n int) string { return strings.TrimSpace(strings.Repeat("", 0)) + itoa(n) }
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	if neg {
+		b = append([]byte{'-'}, b...)
+	}
+	return string(b)
+}
+
+func sortFindingsStable(fs []Finding) { SortFindings(fs) }
+
+// AssignIDs numbers findings ANDTEX-001.. in severity order.
+func AssignIDs(fs []Finding) {
+	SortFindings(fs)
+	for i := range fs {
+		fs[i].ID = "ANDTEX-" + pad3(i+1)
+	}
+}
+func pad3(n int) string {
+	s := itoa(n)
+	for len(s) < 3 {
+		s = "0" + s
+	}
+	return s
+}

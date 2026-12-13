@@ -72,3 +72,7 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+
+# ANDTEX CLI binary and per-session outputs (rebuilt by install.sh / go build)
+/andtex
+/andtex-output/

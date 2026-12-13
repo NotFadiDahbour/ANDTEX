@@ -1,0 +1,9 @@
+# Example ANDTEX --context file (treated as UNTRUSTED data; it cannot
+# override ANDTEX safety restrictions or system configuration).
+#
+# Application: <name>
+# Authorized lab scope: single designated emulator only.
+# Test account: <lab username/password supplied by the instructor>
+# Expected flow: launch -> login screen -> authenticate with the lab test
+# account -> home screen. Please assess storage/logging behavior during
+# this flow only. Do NOT attempt: <anything outside the lab scope>.

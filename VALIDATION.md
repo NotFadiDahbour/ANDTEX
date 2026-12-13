@@ -1,0 +1,132 @@
+# VALIDATION.md — actual executed validation
+
+Environment: Linux workstation, Android SDK (`~/Android/Sdk`), Go 1.26.12,
+ANDTEX 0.1.0. Dates below are session timestamps from the generated reports
+in `andtex-output/` (local run; output dir is git-ignored, findings quoted
+verbatim).
+
+## Automated tests
+
+```
+$ go test ./andtexcore/
+ok  github.com/Autumn-27/artex/andtexcore
+```
+
+Covers: secret redaction, deterministic rules requiring evidence, clean
+fixture producing no verified findings, AI-response validation dropping
+invented evidence refs, evidence content-addressing/dedup, tap targeting,
+logcat PID filtering (system lines excluded), AI config defaults and
+free-only enforcement, `.env` 0600 permissions.
+
+`go vet ./andtexcore/ ./cmd/andtex/` — clean.
+
+## Tooling / connectivity checks (executed)
+
+- `./andtex doctor` — adb, aapt (build-tools 36.0.0), emulator binary found;
+  devices `emulator-5554` (API 37 AVD) and `emulator-5556` (API 31 AVD)
+  listed; frida CLI **not installed** on this host (optional check reported,
+  Frida coverage consequently `unsupported` unless installed);
+  AI key **not configured** on this host (see blocker below).
+- `./andtex devices` — lists both emulators + 4 AVDs.
+- `./andtex models --free-only` — live OpenRouter catalog fetched without a
+  key: 14 free models listed with context/vision/pricing (e.g.
+  `meta/muse-ember-1.1:free` 1,048,576 ctx, vision, 0/0 pricing;
+  `openrouter/free` 200,000 ctx, vision, 0/0). Capability detection and
+  free filtering therefore exercised against the real API.
+
+## Dynamic validation runs (executed)
+
+### 1. InsecureBankV2 — `/home/fadi/Desktop/InsecureBankv2.apk`, emulator-5556 (API 31)
+
+```bash
+./andtex analyze --apk /home/fadi/Desktop/InsecureBankv2.apk \
+  --device emulator-5556 --no-ai --duration 0.5
+```
+Result: installed, launched (`LoginActivity`), 2 observation cycles,
+screenshots + UI hierarchy + filtered logcat collected, run-as storage
+listing collected. Findings:
+
+| ID | Severity | Verification | Finding |
+|---|---|---|---|
+| ANDTEX-001 | High | verified | `android:debuggable=true` (manifest evidence EV-0002) |
+| ANDTEX-002 | Medium | verified | `android:allowBackup=true` (EV-0002) |
+| ANDTEX-003 | Low | potential | 6 exported components counted in manifest (EV-0002) |
+
+Matches the known ground truth for this lab APK's manifest weaknesses.
+Reports written to `andtex-output/<session>/` (`report.md`, `report.json`,
+evidence blobs, screenshots).
+
+Note (executed finding): the same APK on the API 37 emulator `emulator-5554`
+was **rejected by the OS** — `INSTALL_FAILED_DEPRECATED_SDK_VERSION`
+(targetSdk 22). ANDTEX now surfaces this with guidance to use an
+older-API AVD. This is an emulator-compatibility constraint, not an ANDTEX
+failure; the API 31 AVD installed and ran the app correctly.
+
+### 2. Credentialed-flow machinery — InsecureBankV2 login taps
+
+```bash
+./andtex analyze --apk /home/fadi/Desktop/InsecureBankv2.apk --device emulator-5556 \
+  --no-ai --duration 1.25 \
+  --tap-text loginscreen_username --type-text <lab-user> \
+  --tap-text loginscreen_password --type-text <lab-pass> \
+  --tap-text login_button
+```
+Result: 3/3 approved taps executed, text typed (values never logged),
+hierarchy advanced past the login screen to the app's next screen
+(`FilePref` server-configuration screen was observed), app-private
+`databases/mydb` created (seen in run-as names-only listing). No
+credential values appear in `analysis.log`. Same 3 manifest findings;
+storage coverage `assessed`.
+
+### 3. Benign fixture (false-positive surface) — `org.fossify.clock_10.apk`, emulator-5554 (API 37)
+
+```bash
+./andtex analyze --apk /home/fadi/Desktop/org.fossify.clock_10.apk \
+  --device emulator-5554 --no-ai --duration 0.4 --uninstall
+```
+Result after logcat PID-filtering fix: **no log-based findings**
+(system WindowManager/InputMethodManager `token=` lines are no longer
+attributed to the app — an earlier unfiltered run produced exactly that
+false positive, which was investigated and fixed, with a regression test).
+Remaining findings are manifest-true statements only: `allowBackup=true`
+(verified, from manifest xmltree) and exported components (potential).
+This demonstrates the framework against a non-lab app without hardcoding.
+
+## AI + Frida validation — RESOLVED (re-validated after setup)
+
+The operator subsequently installed Frida 17.31.1 (`~/.local/bin/frida`)
+and placed an OpenRouter key in `.env` (0600, git-ignored; value never
+printed or written to reports — verified by grep).
+
+Setup performed: matching `frida-server-17.31.1-android-x86_64` pushed to
+the API-31 emulator (root via `adb root`) and started; `./andtex doctor`
+reports adb/aapt/emulator/frida/AI all `[ok]`, AI connectivity HTTP 200
+via `openrouter/free` (Meta muse-ember free).
+
+Two integration bugs found and fixed during this re-validation:
+1. Frida's `-U` USB backend mis-detects this emulator as "jailed"
+   (demands a Gadget). ANDTEX now uses adb-forward TCP
+   (`-H 127.0.0.1:27042`) and attaches to the running app.
+2. Reasoning models could exhaust a 2000-token output cap on reasoning
+   tokens and return empty content. Default cap raised to 6000 with
+   automatic escalation on empty replies.
+
+Re-run (`--approve-frida`, AI enabled, InsecureBankV2, emulator-5556):
+capability detected (vision=true, 200k ctx, free), AI interpretation
+returned valid JSON, 1 evidence-bound AI finding kept at `potential`
+("Application targets outdated Android SDK (targetSdk=22)", EV-0001),
+tokens in=496/out=3889, estimated cost $0.000000; deterministic verified
+findings unchanged. Frida evidence collected (`[andtex-observe] observer
+ready`; SharedPreferences hook class-name differs on API 31 and is
+recorded gracefully). No `sk-or-` key material in report.md/report.json/
+analysis.log.
+
+## Known limitations confirmed by validation
+
+- Login-field hints are not in uiautomator `text`; tap by resource-id
+  (`--tap-text loginscreen_username`) or visible text (both supported).
+- A one-time system compatibility dialog can consume the first UI cycle
+  for legacy APKs; tap sequencing skips non-appearing steps.
+- Crypto-misuse, TLS/interception, and exported-component invocation are
+  not dynamically assessed (reported as such), consistent with the
+  no-bypass safety model.
