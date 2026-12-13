@@ -29,8 +29,11 @@ try {
   });
 } catch (e) { tag('Log hook unavailable: ' + e); }
 try {
-  var Editor = Java.use('android.content.SharedPreferencesImpl$EditorImpl');
-  Editor.putString.implementation = function (k, v) {
+  var EditorImpl = null;
+  try { EditorImpl = Java.use('android.app.SharedPreferencesImpl$EditorImpl'); } catch (e1) {}
+  if (EditorImpl === null) { try { EditorImpl = Java.use('android.content.SharedPreferencesImpl$EditorImpl'); } catch (e2) {} }
+  if (EditorImpl === null) throw new Error('EditorImpl class not found');
+  EditorImpl.putString.implementation = function (k, v) {
     tag('SharedPreferences.putString key=' + k + ' value_len=' + (v === null ? 0 : String(v).length));
     return this.putString(k, v);
   };

@@ -163,6 +163,10 @@ type Usage struct {
 	EstimatedCost float64 `json:"estimated_cost_usd"`
 	CostKnown     bool    `json:"cost_known"`
 	Model         string  `json:"model_used"`
+	// Requests counts provider calls made by the TESTING engine only.
+	// Reporting is deterministic Go and must always add zero (see
+	// Result.AIReportingRequests, asserted by regression tests).
+	Requests int `json:"testing_requests"`
 }
 
 // AIChatter is the chat surface the supervised testing agent needs.
@@ -203,6 +207,9 @@ func (c *AIClient) newProvider(model string) (llm.Provider, error) {
 	}
 	ac := agent.ConfigFrom(prov, model, c.Cfg.BaseURL, c.Cfg.APIKey, "")
 	ac.Stream = false
+	if c.Cfg.ReasoningEffort != "" {
+		ac.ReasoningEffort = c.Cfg.ReasoningEffort // ARTEX provider field; caps reasoning-token spend on supporting models
+	}
 	if c.Cfg.MaxTokens > 0 {
 		ac.MaxTokens = c.Cfg.MaxTokens
 	}
@@ -287,6 +294,7 @@ func (c *AIClient) chatOnce(ctx context.Context, model, system, evidenceSummary,
 			}
 		}
 		cctx, cancel := context.WithTimeout(ctx, c.Cfg.Timeout)
+		c.Usage.Requests++
 		msg, stop, usage, err := prov.Complete(cctx, llm.CompletionRequest{
 			System:    []string{system},
 			Messages:  []llm.Message{llm.UserText(prompt)},

@@ -111,7 +111,7 @@ var (
 // deterministicFindings evaluates fixed, reviewed rules over collected
 // evidence only. It never invents evidence: every rule cites an evidence ID
 // actually recorded in the session.
-func deterministicFindings(info *APKInfo, evKinds map[string][]string, logcat string, appData string, appDataErr error, evFor func(kind string) string) []Finding {
+func deterministicFindings(info *APKInfo, evKinds map[string][]string, logcat string, appData string, appDataErr error, evFor func(kind string) string, prefsContent string, fridaContent string) []Finding {
 	var out []Finding
 	add := func(f Finding) { out = append(out, f) }
 	manifestEV := evFor("manifest")
@@ -189,7 +189,7 @@ func deterministicFindings(info *APKInfo, evKinds map[string][]string, logcat st
 				OWASP: "M2: Insecure Data Storage", MASVS: "MASVS-STORAGE-2", CWE: "CWE-532",
 				Description: "Logcat lines matching credential names (password/token/secret/api-key assignments) were observed during the session.",
 				Evidence:    "Logcat excerpts (redacted): " + strings.Join(sensHits, " | "), EvidenceRefs: []string{logEV},
-				Verification: Potential, Impact: "Anyone with log access (adb, bug reports, other apps on old APIs) may recover credentials.",
+				Verification: Verified, Classification: "verified_runtime_vulnerability", Impact: "Anyone with log access (adb, bug reports, other apps on old APIs) may recover credentials.",
 				Remediation: "Remove credential logging; scrub tokens before logging in release builds.",
 				Limitations: "Pattern-based: matched names/assignments, values were redacted before reporting.", Source: "deterministic",
 			})
@@ -236,6 +236,91 @@ func deterministicFindings(info *APKInfo, evKinds map[string][]string, logcat st
 				Limitations: "File names only; encryption status not established dynamically.", Source: "deterministic",
 			})
 		}
+	}
+	// Plaintext credential storage: SharedPreferences KEY NAMES collected
+	// on-device (values never extracted) include credential-like keys.
+	// The keys' presence in plaintext prefs at runtime is the proof.
+	if prefsContent != "" {
+		var sensKeys []string
+		for _, ln := range strings.Split(prefsContent, "\n") {
+			if !strings.HasPrefix(ln, "PREFKEY ") {
+				continue
+			}
+			kv := strings.TrimSpace(strings.TrimPrefix(ln, "PREFKEY "))
+			keyPart := kv
+			if idx := strings.Index(keyPart, "="); idx >= 0 {
+				keyPart = keyPart[idx+1:]
+			}
+			low := strings.ToLower(keyPart)
+			for _, w := range []string{"password", "passwd", "pwd", "secret", "token", "credential", "api_key", "apikey", "auth_token", "session"} {
+				if strings.Contains(low, w) {
+					sensKeys = append(sensKeys, kv)
+					break
+				}
+			}
+		}
+		if len(sensKeys) > 0 {
+			if len(sensKeys) > 6 {
+				sensKeys = sensKeys[:6]
+			}
+			add(Finding{
+				Title: "Credential-like keys stored in plaintext SharedPreferences", Severity: SevHigh, Confidence: "medium",
+				OWASP: "M2: Insecure Data Storage", MASVS: "MASVS-STORAGE-1", CWE: "CWE-922",
+				Description: "Runtime storage inspection found credential-like SharedPreferences key names. Values were not collected; plaintext prefs are readable by backup/root/local tooling and survive with the app data.",
+				Evidence:    "PREFKEY entries (file=key): " + strings.Join(sensKeys, ", "), EvidenceRefs: []string{evFor("runtime")},
+				Verification: Verified, Classification: "verified_runtime_vulnerability",
+				Impact:      "Stored credentials/tokens can be extracted via backup (if allowBackup), rooted device, or debuggable run-as.",
+				Remediation: "Store secrets with EncryptedSharedPreferences / Android Keystore; never persist passwords; use short-lived tokens.",
+				Limitations: "Key names only — value sensitivity inferred from names, values deliberately not collected.", Source: "deterministic",
+			})
+		}
+	}
+	// Weak cryptography observed at runtime via reviewed Frida observer:
+	// Cipher.getInstance algorithm strings actually selected by the app.
+	if fridaContent != "" && evFor("frida") != "" {
+		weakRe := regexp.MustCompile(`(?i)Cipher\.getInstance\(["']?([A-Za-z0-9/_-]+)`)
+		seenAlg := map[string]bool{}
+		var weak []string
+		for _, m := range weakRe.FindAllStringSubmatch(fridaContent, -1) {
+			alg := strings.ToUpper(m[1])
+			isWeak := strings.Contains(alg, "DES") || strings.Contains(alg, "ECB") || strings.Contains(alg, "MD5") ||
+				strings.Contains(alg, "RC2") || strings.Contains(alg, "RC4") || strings.Contains(alg, "SHA1PRNG")
+			// DES appears inside "3DES" too; plain DES/ECB is the weak case. AES/GCM, AES/CBC are not flagged.
+			if isWeak && !seenAlg[alg] {
+				seenAlg[alg] = true
+				weak = append(weak, m[1])
+			}
+		}
+		if len(weak) > 0 {
+			add(Finding{
+				Title: "Weak cryptography algorithm selected at runtime", Severity: SevMedium, Confidence: "medium",
+				OWASP: "M6: Insecure Authorization / M9: Reverse Engineering", MASVS: "MASVS-CRYPTO-1", CWE: "CWE-327",
+				Description:  "The reviewed read-only Frida observer recorded Cipher.getInstance calls selecting weak algorithms during execution.",
+				Evidence:     "Frida observer lines: Cipher.getInstance(" + strings.Join(weak, "), Cipher.getInstance(") + ")",
+				EvidenceRefs: []string{evFor("frida")},
+				Verification: Verified, Classification: "verified_runtime_vulnerability",
+				Impact:      "Weak encryption (DES/ECB/MD5-class) can be brute-forced or pattern-leaked depending on what is encrypted.",
+				Remediation: "Use AES-GCM with Keystore-managed keys; avoid DES/ECB/MD5 and static IVs.",
+				Limitations: "Algorithm selection observed; key management and encrypted-data sensitivity not established.", Source: "deterministic",
+			})
+		}
+	}
+	// De-duplicate: when the PREFKEY plaintext-storage rule fired, drop the
+	// weaker legacy names-only storage finding on the same evidence.
+	hasPrefsRuntime := false
+	for _, f := range out {
+		if f.Classification == "verified_runtime_vulnerability" && strings.Contains(f.Title, "SharedPreferences") {
+			hasPrefsRuntime = true
+		}
+	}
+	if hasPrefsRuntime {
+		filtered := out[:0]
+		for _, f := range out {
+			if !strings.HasPrefix(f.Title, "Credential-suggestive files") {
+				filtered = append(filtered, f)
+			}
+		}
+		out = filtered
 	}
 	_ = badgingEV
 	ApplyClassification(out)

@@ -3,9 +3,43 @@ package andtexcore
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
+
+var (
+	prefFileRe = regexp.MustCompile(`^[A-Za-z0-9._-]+\.xml$`)
+	prefKeyRe  = regexp.MustCompile(`\bname="([^"]{1,80})"`)
+)
+
+// prefsKeyNames lists SharedPreferences KEY NAMES in app-private storage.
+// Values are never copied into evidence or AI observations: key names are
+// extracted on-device from file contents read via run-as, which is the
+// minimum needed to prove plaintext credential storage without exfiltrating
+// the secrets themselves.
+func prefsKeyNames(ctx context.Context, env *TestEnv) []string {
+	out, err := env.ADB.shell(ctx, "run-as", env.Info.Package, "ls", "shared_prefs")
+	if err != nil {
+		return nil
+	}
+	var keys []string
+	count := 0
+	for _, f := range strings.Fields(out) {
+		if !prefFileRe.MatchString(f) || count >= 10 {
+			continue
+		}
+		count++
+		content, err := env.ADB.shell(ctx, "run-as", env.Info.Package, "cat", "shared_prefs/"+f)
+		if err != nil {
+			continue
+		}
+		for _, m := range prefKeyRe.FindAllStringSubmatch(clip(content, 65536), -1) {
+			keys = append(keys, f+"="+m[1])
+		}
+	}
+	return keys
+}
 
 // TestStatus values for structured catalog test results (§5).
 const (
@@ -144,9 +178,19 @@ func DefaultCatalog() []CatalogTest {
 				if err != nil {
 					return TestResult{Status: TestInsufficientEvidence, Summary: "run-as listing unavailable: " + errStr(err)}
 				}
-				ev, _ := env.Sess.AddEvidence("runtime", "run-as storage listing (catalog)", []byte(out))
-				return TestResult{Status: TestCompleted, Summary: "storage listing collected (names only)",
-					Observations: clip(out, 1500), EvidenceIDs: evIDs(ev)}
+				keys := prefsKeyNames(ctx, env)
+				var b strings.Builder
+				b.WriteString(out)
+				for _, k := range keys {
+					fmt.Fprintf(&b, "\nPREFKEY %s", k)
+				}
+				ev, _ := env.Sess.AddEvidence("runtime", "run-as storage listing + prefs key names (catalog)", []byte(b.String()))
+				obs := clip(out, 900)
+				if len(keys) > 0 {
+					obs += "\nSharedPreferences key names (values not collected): " + strings.Join(keys, ", ")
+				}
+				return TestResult{Status: TestCompleted, Summary: fmt.Sprintf("storage listing collected; %d prefs keys enumerated (values not collected)", len(keys)),
+					Observations: clip(obs, 1800), EvidenceIDs: evIDs(ev)}
 			},
 		},
 		{
@@ -289,11 +333,14 @@ func DefaultCatalog() []CatalogTest {
 // (§5: collecting an output file must not be interpreted as success.)
 func ClassifyFridaOutput(content string) string {
 	low := strings.ToLower(content)
-	for _, marker := range []string{"failed to spawn", "failed to attach", "need gadget", "could not attach", "unable to find process", "error: "} {
+	for _, marker := range []string{"failed to spawn", "failed to attach", "need gadget", "could not attach", "unable to find process"} {
 		if strings.Contains(low, marker) {
 			return TestFailed
 		}
 	}
+	// "observer ready" (or any observer output) proves attachment even if a
+	// sub-hook is unavailable on this API level — that degradation is in
+	// the evidence text, not a spawn/attach failure.
 	if strings.Contains(content, "[andtex-observe]") {
 		return TestCompleted
 	}

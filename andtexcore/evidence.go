@@ -168,9 +168,18 @@ func (s *Session) Evidence() []*Evidence {
 	return out
 }
 
-// ReadEvidence returns the bytes of a collected evidence artifact.
+// ReadEvidence returns the bytes of a collected evidence artifact after
+// verifying its SHA-256 integrity against the recorded hash (§5 integrity).
 func (s *Session) ReadEvidence(ev *Evidence) ([]byte, error) {
-	return os.ReadFile(filepath.Join(s.Dir, ev.Path))
+	b, err := os.ReadFile(filepath.Join(s.Dir, ev.Path))
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(b)
+	if hex.EncodeToString(sum[:]) != ev.SHA256 {
+		return nil, fmt.Errorf("evidence %s integrity check failed (sha256 mismatch)", ev.ID)
+	}
+	return b, nil
 }
 
 func (s *Session) WriteEvidenceIndex() error {

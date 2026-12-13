@@ -24,7 +24,7 @@ func TestDeterministicFindingsRequireEvidence(t *testing.T) {
 	info := &APKInfo{Package: "com.example.lab", Debuggable: boolp(true), AllowBackup: boolp(true), CleartextTraffic: boolp(true), ExportedCount: 2}
 	ev := func(kind string) string { return "EV-0001" }
 	logcat := "I/App: password=letmein123\nW/Net: connecting http://example.com/login\nE/SQL: SQLiteException: syntax error near"
-	fs := deterministicFindings(info, map[string][]string{"manifest": {"EV-0001"}, "logcat": {"EV-0002"}}, logcat, "", nil, ev)
+	fs := deterministicFindings(info, map[string][]string{"manifest": {"EV-0001"}, "logcat": {"EV-0002"}}, logcat, "", nil, ev, "", "")
 	if len(fs) < 5 {
 		t.Fatalf("expected >=5 findings, got %d: %+v", len(fs), fs)
 	}
@@ -50,7 +50,7 @@ func TestDeterministicFindingsRequireEvidence(t *testing.T) {
 
 func TestNoFindingsOnCleanFixture(t *testing.T) {
 	info := &APKInfo{Package: "com.example.clean", Debuggable: boolp(false), AllowBackup: boolp(false), CleartextTraffic: boolp(false)}
-	fs := deterministicFindings(info, map[string][]string{}, "I/App: hello world", "", nil, func(string) string { return "" })
+	fs := deterministicFindings(info, map[string][]string{}, "I/App: hello world", "", nil, func(string) string { return "" }, "", "")
 	// logcat evidence ref empty -> log rules guarded by logEV != ""; manifest rules off.
 	for _, f := range fs {
 		if f.Verification == Verified {

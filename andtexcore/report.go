@@ -61,7 +61,7 @@ func RenderMarkdown(res *Result) string {
 		fmt.Fprintf(&b, "- **Permissions**: %s\n", strings.Join(res.APK.Permissions, ", "))
 	}
 	fmt.Fprintf(&b, "- **Emulator**: `%s` (%s)\n- **AI provider / model**: %s / %s (status: %s)\n- **AI mode**: %s\n", res.Device, res.Emulator, res.AIProvider, res.AIModel, res.AIStatus, nz(res.AIMode, "deterministic-only"))
-	fmt.Fprintf(&b, "- **Token usage**: input %d, output %d; estimated API cost: %s\n\n", res.Usage.InputTokens, res.Usage.OutputTokens, costStr(res))
+	fmt.Fprintf(&b, "- **Token usage**: input %d, output %d; estimated API cost: %s\n- **AI requests**: testing=%d, reporting=%d (reporting is deterministic Go templates — always zero AI requests)\n\n", res.Usage.InputTokens, res.Usage.OutputTokens, costStr(res), res.Usage.Requests, res.AIReportingRequests)
 
 	verified := 0
 	for _, f := range res.Findings {
@@ -208,6 +208,7 @@ func PrintTerminalSummary(res *Result) {
 	}
 	fmt.Println("── Usage ───────────────────────────────────────────────────")
 	fmt.Printf("  AI: %s / %s (status %s)\n  Tokens: in=%d out=%d  Estimated cost: %s\n", res.AIProvider, res.AIModel, res.AIStatus, res.Usage.InputTokens, res.Usage.OutputTokens, costStr(res))
+	fmt.Printf("  AI requests: testing=%d reporting=%d (reporting is deterministic, zero AI)\n", res.Usage.Requests, res.AIReportingRequests)
 	fmt.Printf("  Session: %s\n  Report:  %s/report.md\n  JSON:    %s/report.json\n", res.SessionID, res.OutputDir, res.OutputDir)
 	// Ensure deterministic ordering helper imported/used.
 	_ = sort.Strings

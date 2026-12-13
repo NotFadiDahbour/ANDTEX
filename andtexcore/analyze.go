@@ -63,9 +63,12 @@ type Result struct {
 	Errors           []string       `json:"errors,omitempty"`
 	OutputDir        string         `json:"output_dir"`
 	AIInterpretation string         `json:"ai_interpretation,omitempty"`
+	// AIReportingRequests is ALWAYS 0: report generation is deterministic
+	// Go templates over structured session data (§6). Asserted by tests.
+	AIReportingRequests int `json:"ai_reporting_requests"`
 }
 
-var Version = "0.2.0"
+var Version = "0.3.0"
 
 // Analyze runs the full supervised session:
 // validate → install → launch → observe (logcat/UI/screenshots/run-as) →
@@ -254,6 +257,13 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 	}
 	appData, appErr := adb.AppDataList(ctx, info.Package)
 	if appErr == nil {
+		// Baseline prefs key-name extraction (values never collected) so
+		// plaintext credential storage is detectable even if the AI does
+		// not choose the storage-listing catalog test.
+		env0 := &TestEnv{ADB: adb, Sess: sess, Info: info}
+		for _, k := range prefsKeyNames(ctx, env0) {
+			appData += "\nPREFKEY " + k
+		}
 		sess.AddEvidence("runtime", "run-as ls shared_prefs/databases/files (names only)", []byte(appData))
 		sess.Logf("run-as storage listing collected")
 	} else {
@@ -322,6 +332,7 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 		initialState := fmt.Sprintf("package=%s version=%s targetSdk=%s debuggable=%v allowBackup=%v cleartext=%v exported=%d permissions=%d\nVisible UI texts: %s\nFlagged logcat lines (redacted, app-filtered): %s\nStorage listing (run-as names): %s",
 			info.Package, info.VersionName, info.SDKTarget, ptrBool(info.Debuggable), ptrBool(info.AllowBackup), ptrBool(info.CleartextTraffic), info.ExportedCount, len(info.Permissions),
 			strings.Join(uiTexts, " | "), strings.Join(flagged, " | "), clip(sess.Redact(appData), 800))
+		initialState += "\nStatic manifest facts above are already established by baseline analysis. Spend turns on runtime behavior."
 		initialState = sess.Redact(initialState)
 		env := &TestEnv{ADB: adb, Sess: sess, Info: info, FridaApproved: opts.ApproveFrida || opts.ApproveSensitive}
 		sess.RecordEvent("ai_session_start", "", fmt.Sprintf("supervised AI testing agent starting (maxTurns=%d, autoApprove=%v)", maxTurnsOr(opts.MaxTurns), opts.AutoApprove))
@@ -359,7 +370,9 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 	for _, e := range sess.Evidence() {
 		evKinds[e.Kind] = append(evKinds[e.Kind], e.ID)
 	}
-	findings := deterministicFindings(info, evKinds, logcat, appData, appErr, evFor)
+	prefsContent := evidenceText(sess, "runtime")
+	fridaContent := evidenceText(sess, "frida")
+	findings := deterministicFindings(info, evKinds, logcat, appData, appErr, evFor, prefsContent, fridaContent)
 	if crashed {
 		findings = append(findings, Finding{
 			Title: "Application terminated during observation", Severity: SevInformational, Confidence: "high",
@@ -385,9 +398,11 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 	// insecure-configuration, never above potential on AI word alone.
 	if len(agentCandidates) > 0 {
 		detByEv := map[string]Verification{}
+		detClassByEv := map[string]string{}
 		for _, f := range findings {
 			for _, r := range f.EvidenceRefs {
 				detByEv[r] = f.Verification
+				detClassByEv[r] = f.Classification
 			}
 		}
 		for _, f := range agentCandidates {
@@ -401,6 +416,11 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 				f.Source = "ai-corroborated"
 				f.Verification = Verified
 				f.Classification = "verified_insecure_configuration"
+				for _, r := range f.EvidenceRefs {
+					if detClassByEv[r] == "verified_runtime_vulnerability" {
+						f.Classification = "verified_runtime_vulnerability"
+					}
+				}
 				f.Limitations = strings.TrimSpace(f.Limitations + " Corroborated by a deterministic verified rule on the same evidence.")
 			}
 			findings = append(findings, f)
@@ -438,9 +458,11 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 				// with a deterministic finding keeps BAI at potential unless the
 				// deterministic rule already verified that evidence.
 				detByEv := map[string]Verification{}
+				detClassByEv := map[string]string{}
 				for _, f := range findings {
 					for _, r := range f.EvidenceRefs {
 						detByEv[r] = f.Verification
+						detClassByEv[r] = f.Classification
 					}
 				}
 				kept := 0
@@ -472,15 +494,35 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 	AssignIDs(findings)
 
 	// 7. Coverage.
+	// Coverage states are computed from what actually ran/collected (§5:
+	// no misleading "assessed" without evidence).
+	testStatus := map[string]string{}
+	for _, tr := range testResults {
+		testStatus[tr.TestID] = tr.Status
+	}
+	storageCov := "partial"
+	if testStatus["storage-listing"] == TestCompleted || appErr == nil {
+		storageCov = "assessed"
+	}
+	cryptoCov, cryptoNote := "not-assessed", "requires call-site evidence; reviewed Frida Cipher observer via frida-observe test or --approve-frida"
+	if testStatus["frida-observe"] == TestCompleted || strings.Contains(fridaStatus, "collected") {
+		cryptoCov, cryptoNote = "assessed", "Cipher algorithms observed via reviewed Frida observer (see findings)"
+	}
+	fridaCov := fridaStatus
+	if testStatus["frida-observe"] == TestCompleted {
+		fridaCov = "collected"
+	} else if testStatus["frida-observe"] == TestFailed {
+		fridaCov = "failed"
+	}
 	coverage := []CoverageItem{
-		{Area: "Insecure data storage", Status: covStatus(info, appErr), Evidence: firstRef(evKinds, "runtime", "manifest"), Note: "allowBackup/debuggable from manifest; plaintext contents only via run-as names (no content read)"},
-		{Area: "Sensitive data in logs", Status: covAssessed("logcat", evKinds), Evidence: firstRef(evKinds, "logcat"), Note: "pattern-based over collected logcat"},
+		{Area: "Insecure data storage", Status: storageCov, Evidence: firstRef(evKinds, "runtime", "manifest"), Note: "manifest flags + run-as listing/prefs key names (values never collected)"},
+		{Area: "Sensitive data in logs", Status: covAssessed("logcat", evKinds), Evidence: firstRef(evKinds, "logcat"), Note: "app-PID-filtered logcat pattern rules"},
 		{Area: "Insecure communication indicators", Status: covStatus(info, nil), Evidence: firstRef(evKinds, "manifest", "logcat"), Note: "cleartext flag + http:// in logs; no TLS interception (pinning bypass out of scope)"},
-		{Area: "Cryptographic misuse indicators", Status: "not-assessed", Note: "requires call-site evidence; reviewed Frida Cipher observer available via --frida"},
-		{Area: "Configuration weaknesses", Status: covAssessed("manifest", evKinds), Evidence: firstRef(evKinds, "manifest"), Note: "debuggable/allowBackup/cleartext/exported from manifest xmltree"},
+		{Area: "Cryptographic misuse indicators", Status: cryptoCov, Evidence: firstRef(evKinds, "frida"), Note: cryptoNote},
+		{Area: "Configuration weaknesses", Status: covAssessed("manifest", evKinds), Evidence: firstRef(evKinds, "manifest"), Note: "debuggable/allowBackup/cleartext/exported from manifest xmltree (static, not runtime)"},
 		{Area: "Runtime errors / crash behavior", Status: covAssessed("logcat", evKinds), Evidence: firstRef(evKinds, "logcat"), Note: "process lifecycle + crash logcat"},
-		{Area: "UI / privacy exposure", Status: covAssessed("ui-hierarchy", evKinds), Evidence: firstRef(evKinds, "ui-hierarchy"), Note: "hierarchy text + screenshots (vision interpretation only if model supports images and screenshots are attached by operator)"},
-		{Area: "Frida reviewed instrumentation", Status: fridaStatus, Note: "read-only observer; never bypasses security controls"},
+		{Area: "UI / privacy exposure", Status: covAssessed("ui-hierarchy", evKinds), Evidence: firstRef(evKinds, "ui-hierarchy"), Note: "hierarchy text + screenshots collected during session"},
+		{Area: "Frida reviewed instrumentation", Status: fridaCov, Note: "read-only observer; never bypasses security controls"},
 	}
 
 	// 8. Controlled cleanup.
@@ -520,6 +562,25 @@ func maxTurnsOr(n int) int {
 		return 6
 	}
 	return n
+}
+
+// evidenceText concatenates collected artifacts of a kind (capped), for
+// deterministic rule evaluation over runtime evidence.
+func evidenceText(sess *Session, kind string) string {
+	var b strings.Builder
+	for _, e := range sess.Evidence() {
+		if e.Kind != kind {
+			continue
+		}
+		if data, err := sess.ReadEvidence(e); err == nil {
+			b.Write(data)
+			b.WriteString("\n")
+		}
+		if b.Len() > 200000 {
+			break
+		}
+	}
+	return b.String()
 }
 
 func refsOr(ids []string) []string {

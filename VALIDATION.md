@@ -163,6 +163,39 @@ and tends to re-propose `manifest-review`. A stricter-JSON model would
 propose more varied tests; the loop, approvals, evidence, and honesty
 guarantees are model-independent.
 
+## v0.3 before/after + detection benchmark
+
+| Metric (InsecureBankV2) | v0.2 | v0.3 |
+|---|---|---|
+| AI tokens (in+out) | 46,967 (operator-recorded) | 35,281 (8,220 in / 27,061 out) |
+| Wall time | >8 min | 4m34s |
+| AI-chosen tests | manifest/permissions (repeated) | `collect-logcat`, `frida-observe` (runtime) |
+| Runtime vulnerabilities | 0 | 0 in exercised flow (see below) |
+| AI reporting requests | n/a (not separated) | **0** (asserted in JSON + tests) |
+
+**Live verified runtime detection (new in v0.3):** AndroGoat, driven
+through an operator-approved tap/type flow (Insecure Data Storage →
+Shared Preferences Part 1 → enter lab credentials → SAVE), produced:
+`ANDTEX-002 [high] verified_runtime_vulnerability — Credential-like keys
+stored in plaintext SharedPreferences (users.xml=password)`, evidence
+EV-0018. Only key *names* are collected — the synthetic password value
+never enters evidence/reports. The same detectors are fixture-proven:
+credential-in-logcat, weak-cipher (DES/ECB flagged, AES/GCM clean),
+plaintext prefs keys, secure-logcat clean. Fossify Clock v0.3 run: no
+runtime findings, no false positives (`ai_reporting_requests: 0`).
+
+**Honest bottom line (§10):** meaningful runtime detection is now
+demonstrated on AndroGoat + synthetic fixtures. It is **not yet
+demonstrated on InsecureBankV2**, whose crypto/storage paths sit behind
+its backend server-configuration flow (`FilePref` screen) that the
+exercised login flow/opening screens did not reach in-window; and the
+v0.3 agent-mode re-runs for AndroGoat/Fossify were blocked when written
+by the OpenRouter free-tier daily quota (429; reset 03:00 local) — those
+runs correctly self-labeled `ai-unavailable`. Known model limits:
+`nemotron-3.5-super-vl:free` ignores/weakly honors reasoning-effort caps
+(~25k reasoning tokens/run persist), often needs the corrective retry,
+and favors `manifest-review` when runtime paths are unrewarding.
+
 ## Known limitations confirmed by validation
 
 - Login-field hints are not in uiautomator `text`; tap by resource-id

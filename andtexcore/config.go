@@ -16,15 +16,16 @@ import (
 // AIConfig is the model-provider configuration, loaded from the environment,
 // a .env file, or CLI overrides (in that precedence order).
 type AIConfig struct {
-	Provider       string // openrouter (default) | openai-compatible | nvidia | anthropic | ollama
-	BaseURL        string
-	APIKey         string
-	Model          string
-	FreeOnly       bool
-	MaxCostUSD     float64
-	Timeout        time.Duration
-	MaxTokens      int
-	FallbackModels []string
+	Provider        string // openrouter (default) | openai-compatible | nvidia | anthropic | ollama
+	BaseURL         string
+	APIKey          string
+	Model           string
+	FreeOnly        bool
+	MaxCostUSD      float64
+	Timeout         time.Duration
+	MaxTokens       int
+	ReasoningEffort string // ""=provider default; "low" caps reasoning spend (token efficiency)
+	FallbackModels  []string
 }
 
 func (c AIConfig) Configured() bool { return c.Model != "" && (c.APIKey != "" || c.isKeyless()) }
@@ -129,6 +130,9 @@ func LoadAIConfig(ov Overrides) AIConfig {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.MaxTokens = n
 		}
+	}
+	if v := os.Getenv("AI_REASONING_EFFORT"); v != "" {
+		c.ReasoningEffort = strings.ToLower(strings.TrimSpace(v))
 	}
 	if v := os.Getenv("AI_FALLBACK_MODELS"); v != "" {
 		for _, m := range strings.Split(v, ",") {

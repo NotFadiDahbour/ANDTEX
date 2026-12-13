@@ -161,7 +161,7 @@ func TestClassifyFridaOutputFailureIsNotSuccess(t *testing.T) {
 	if got := ClassifyFridaOutput(bad); got != TestFailed {
 		t.Fatalf("gadget failure classified as %q", got)
 	}
-	good := "message: {'payload': '[andtex-observe] observer ready'}"
+	good := "message: {'payload': '[andtex-observe] SharedPreferences hook unavailable: Error: ClassNotFound'} message: {'payload': '[andtex-observe] observer ready'}"
 	if got := ClassifyFridaOutput(good); got != TestCompleted {
 		t.Fatalf("healthy observer classified as %q", got)
 	}
@@ -214,14 +214,51 @@ func TestDefaultCatalogShape(t *testing.T) {
 	}
 }
 
-func TestSalvageProposal(t *testing.T) {
-	cat := DefaultCatalog()
-	p, ok := SalvageProposal("I should run collect-logcat next because logs may contain secrets and then the JSON got cut off {\"test_id\":\"collect-", cat)
-	if !ok || p.TestID != "collect-logcat" {
-		t.Fatalf("salvage failed: %+v ok=%v", p, ok)
+func TestInvalidProposalNeverExecutes(t *testing.T) {
+	sess := newAgentTestSession(t)
+	executed := false
+	mock := &mockChatter{responses: []string{
+		"this is not json at all",
+		`{"partial": `,
+		`{"action":"stop","reason":"done"}`,
+	}}
+	env := &TestEnv{Sess: sess, Info: &APKInfo{Package: "com.example.lab"}}
+	results, _, _ := RunAgentLoop(context.Background(), sess, mock, fixedApprover(DecisionApprove),
+		fakeCatalog(&executed), env, AgentLoopConfig{MaxTurns: 2, initialState: "state"}, nil)
+	if executed || len(results) != 0 {
+		t.Fatalf("invalid AI response triggered execution: executed=%v results=%+v", executed, results)
 	}
-	if _, ok := SalvageProposal("no catalog test mentioned here", cat); ok {
-		t.Fatal("salvage must not invent a test_id")
+	found := false
+	for _, e := range sess.Events() {
+		if e.Type == "ai_error" && strings.Contains(e.Detail, "corrective retry") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("corrective-retry event missing from session history")
+	}
+}
+
+func TestAntiRepeatBlocksCompletedTest(t *testing.T) {
+	sess := newAgentTestSession(t)
+	count := 0
+	cat := []CatalogTest{{ID: "fake-observe", Title: "Fake", Purpose: "fixture",
+		Execute: func(ctx context.Context, env *TestEnv) TestResult {
+			count++
+			ev, _ := env.Sess.AddEvidence("ui-hierarchy", "fake", []byte("x"))
+			return TestResult{Status: TestCompleted, Summary: "ok", EvidenceIDs: evIDs(ev)}
+		}}}
+	mock := &mockChatter{responses: []string{
+		`{"action":"propose","test_id":"fake-observe","reason":"r1"}`,
+		`{"assessment":"ok","candidate_findings":[]}`,
+		`{"action":"propose","test_id":"fake-observe","reason":"again please"}`,
+		`{"action":"stop","reason":"done"}`,
+	}}
+	env := &TestEnv{Sess: sess, Info: &APKInfo{Package: "com.example.lab"}}
+	RunAgentLoop(context.Background(), sess, mock, fixedApprover(DecisionApprove), cat, env,
+		AgentLoopConfig{MaxTurns: 3, initialState: "state"}, nil)
+	if count != 1 {
+		t.Fatalf("one-shot test executed %d times, want 1", count)
 	}
 }
 

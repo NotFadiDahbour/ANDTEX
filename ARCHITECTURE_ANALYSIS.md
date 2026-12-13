@@ -117,6 +117,32 @@ content in prompts; non-catalog and operator-rejected proposals never
 execute; Frida failure output ≠ success; classification separation;
 catalog shape/sensitive marking.
 
+## 5c. v0.3 addendum — detection quality, strict validation, deterministic reporting
+
+Root causes of v0.2's zero runtime detections (46,967 tokens, >8 min on
+InsecureBankV2): the model repeatedly chose shallow static tests
+(`manifest-review`, `runtime-permissions`), replies frequently violated
+the JSON schema, reasoning tokens dominated spend, and baseline evidence
+contained only file names — no runtime-proof detectors existed beyond
+config flags.
+
+| Fix | File(s) |
+|---|---|
+| Strict proposal validation + one corrective retry; invalid replies never execute (salvage-on-invalid removed) | `agent.go` |
+| Anti-repeat guard for completed one-shot tests; runtime-priority guidance + executed-test state in every prompt | `agent.go`, `analyze.go` |
+| Compact security KB (MASVS/MASTG/CWE slices keyed by test/observation, capped ~1100 chars/request) | `securitykb.go` |
+| Runtime-proof detectors → `verified_runtime_vulnerability`: credential logging (app-PID logcat), plaintext credential SharedPreferences keys (names only, extracted on-device), weak `Cipher.getInstance` via reviewed Frida observer | `findings.go`, `catalog.go`, `frida.go` |
+| SharedPreferences Frida hook class fixed (`android.app.SharedPreferencesImpl`); Frida success classified from output (observer-ready ≠ generic "error:" substring) | `frida.go`, `catalog.go` |
+| Deterministic reporting engine: Go templates only, `ai_reporting_requests: 0`, offline-capable, JSON/MD consistency + zero-call regression tests; coverage computed from actual test results/evidence | `report.go`, `analyze.go` |
+| Evidence integrity: SHA-256 verified on every `ReadEvidence` | `evidence.go` |
+| Token efficiency: `AI_REASONING_EFFORT` (ARTEX provider field), request accounting distinguishing testing vs reporting calls | `config.go`, `ai.go` |
+
+Live proof (see VALIDATION.md): AndroGoat plaintext-password-in-prefs
+detected as verified runtime vulnerability through an operator-approved
+tap/type flow; InsecureBankV2 agent run chose runtime tests
+(`collect-logcat`, `frida-observe`) but its deeper crypto/storage paths
+sit behind a backend-configuration flow not reached in-window.
+
 ## 6. Technical justification summary
 
 1. **Reuse where the abstraction fits** (provider, knowledge, redaction,

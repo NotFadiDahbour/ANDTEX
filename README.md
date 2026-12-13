@@ -119,6 +119,20 @@ install + launch → baseline observations → ┌──────────
 deterministic rules over all evidence → corroboration → final report
 ```
 
+**v0.3 additions:** strict JSON validation with one corrective retry
+(invalid replies never execute), anti-repeat guard for completed tests,
+runtime-priority test guidance, per-turn security-knowledge grounding
+(compact MASVS/CWE slices, `securitykb.go`), `AI_REASONING_EFFORT` token
+control, SHA-256 evidence integrity verification on every read, and
+runtime-proof detectors that can reach **verified runtime vulnerability**:
+credential values in app-filtered logcat, plaintext credential keys in
+SharedPreferences (key *names* only — values never collected), and weak
+`Cipher.getInstance` algorithms observed via the reviewed Frida
+observer. **Reporting is entirely deterministic Go templates consuming
+exactly zero AI tokens/requests** (`ai_reporting_requests: 0` in
+`report.json`), works offline with no API key, and JSON/Markdown outputs
+are consistency-tested.
+
 Approved catalog: `observe-ui`, `collect-logcat`, `storage-listing`,
 `runtime-permissions`, `manifest-review` (static, labeled as such),
 `restart-app`, `ui-tap` (sensitive), `frida-observe` (sensitive, reviewed
