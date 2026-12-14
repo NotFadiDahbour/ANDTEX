@@ -57,6 +57,15 @@ func (e dataEnvelope) wrap(field, content string) string {
 		dataClosePrefix + e.nonce + "]]"
 }
 
+// WrapUntrustedData frames untrusted/derived content for a model message
+// with a fresh code-owned nonce envelope (intro + wrapped block). Exported
+// for the ANDTEX fork, which reuses ARTEX's prompt-injection framing for
+// Android runtime observations instead of maintaining a parallel scheme.
+func WrapUntrustedData(field, content string) string {
+	e := newDataEnvelope()
+	return e.intro() + "\n" + e.wrap(field, content)
+}
+
 // frameLessonsBlock wraps the RSI evidence block as a code-owned data envelope
 // for one system prompt. Empty input stays empty. A fresh nonce is used per
 // call so each Plan/Execute assembly gets its own frame (field=lessons).

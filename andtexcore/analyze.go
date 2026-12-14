@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/andtexcore/kb"
 )
 
@@ -32,6 +33,7 @@ type AnalyzeOptions struct {
 	Uninstall    bool
 	// Supervised AI testing agent (§4). Agent mode is ON by default when an
 	// AI provider (or injected Chatter, in tests) is available.
+	TokenBudget      int // ARTEX BudgetLedger task token cap override (0 = AI config)
 	NoAgent          bool
 	MaxTurns         int
 	AutoApprove      bool // operator pre-approves catalog tests (scripted lab runs)
@@ -73,7 +75,7 @@ type Result struct {
 	KnowledgeVersion string   `json:"knowledge_version,omitempty"`
 }
 
-var Version = "0.4.0"
+var Version = "0.5.0"
 
 // Analyze runs the full supervised session:
 // validate → install → launch → observe (logcat/UI/screenshots/run-as) →
@@ -244,6 +246,7 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 		}
 		select {
 		case <-ctx.Done():
+			sess.RecordEvent("cancelled", "", agent.Causef("operator_interrupted", "Operator interrupted the session (SIGINT/SIGTERM)", "session cancelled by operator signal: %v", ctx.Err()).Error())
 			sess.Logf("interrupted during observation: %v", ctx.Err())
 			deadline = time.Now()
 		case <-time.After(15 * time.Second):
@@ -317,6 +320,15 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 			}
 		}
 	}
+	if opts.TokenBudget > 0 {
+		opts.AI.TokenBudget = opts.TokenBudget
+	}
+	var ledger *agent.BudgetLedger
+	if opts.AI.TokenBudget > 0 {
+		ledger = agent.NewBudgetLedger(agent.NewBudget(int64(opts.AI.TokenBudget), 0), agent.NewBudget(0, 0))
+		ai.Budget = ledger
+		sess.Logf("ARTEX BudgetLedger enabled: task token budget %d", opts.AI.TokenBudget)
+	}
 	var chatter AIChatter
 	if opts.Chatter != nil {
 		chatter = opts.Chatter
@@ -362,7 +374,7 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 		fmt.Println("  The AI proposes approved catalog tests; each requires operator approval.")
 		results, cands, loopStatus := RunAgentLoop(ctx, sess, chatter, approver, catalog, env, AgentLoopConfig{
 			MaxTurns: opts.MaxTurns, MaxCostUSD: opts.AI.MaxCostUSD, UserContext: userContext, initialState: initialState,
-			Store: kbStore, KBMaxDocs: opts.AI.KBMaxDocs, KBBudgetTokens: opts.AI.KBBudgetTokens,
+			Store: kbStore, KBMaxDocs: opts.AI.KBMaxDocs, KBBudgetTokens: opts.AI.KBBudgetTokens, Ledger: ledger,
 			KnowledgeRefs: &kbRefs, KnowledgeTokens: &kbTokens,
 		}, nil)
 		testResults = results
@@ -515,6 +527,12 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 	}
 
 	ApplyClassification(findings)
+	before := len(findings)
+	findings = DedupFindings(findings, info.Package)
+	if len(findings) < before {
+		sess.Logf("deduplication (ARTEX fingerprint): dropped %d duplicate finding(s)", before-len(findings))
+		sess.RecordEvent("finding_dedup", "", fmt.Sprintf("dropped %d duplicates by fingerprint", before-len(findings)))
+	}
 	AssignIDs(findings)
 
 	// 7. Coverage.
@@ -540,7 +558,7 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 	}
 	coverage := []CoverageItem{
 		{Area: "Insecure data storage", Status: storageCov, Evidence: firstRef(evKinds, "runtime", "manifest"), Note: "manifest flags + run-as listing/prefs key names (values never collected)"},
-		{Area: "Sensitive data in logs", Status: covAssessed("logcat", evKinds), Evidence: firstRef(evKinds, "logcat"), Note: "app-PID-filtered logcat pattern rules"},
+		{Area: "Sensitive data in logs", Status: logsCovStatus(testStatus, evKinds), Evidence: firstRef(evKinds, "logcat"), Note: "app-PID-filtered logcat pattern rules"},
 		{Area: "Insecure communication indicators", Status: covStatus(info, nil), Evidence: firstRef(evKinds, "manifest", "logcat"), Note: "cleartext flag + http:// in logs; no TLS interception (pinning bypass out of scope)"},
 		{Area: "Cryptographic misuse indicators", Status: cryptoCov, Evidence: firstRef(evKinds, "frida"), Note: cryptoNote},
 		{Area: "Configuration weaknesses", Status: covAssessed("manifest", evKinds), Evidence: firstRef(evKinds, "manifest"), Note: "debuggable/allowBackup/cleartext/exported from manifest xmltree (static, not runtime)"},
@@ -606,6 +624,16 @@ func evidenceText(sess *Session, kind string) string {
 		}
 	}
 	return b.String()
+}
+
+func logsCovStatus(testStatus map[string]string, evKinds map[string][]string) string {
+	if testStatus["collect-logcat"] == TestFailed {
+		return "failed"
+	}
+	if testStatus["collect-logcat"] == TestInsufficientEvidence {
+		return "partial"
+	}
+	return covAssessed("logcat", evKinds)
 }
 
 func refsOr(ids []string) []string {

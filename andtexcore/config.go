@@ -30,6 +30,7 @@ type AIConfig struct {
 	KBMaxDocs       int
 	KBBudgetTokens  int
 	KBIndexPath     string
+	TokenBudget     int // ARTEX BudgetLedger task token cap; 0 = unlimited
 }
 
 func (c AIConfig) Configured() bool { return c.Model != "" && (c.APIKey != "" || c.isKeyless()) }
@@ -151,6 +152,11 @@ func LoadAIConfig(ov Overrides) AIConfig {
 	if v := os.Getenv("AI_MAX_TOKENS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.MaxTokens = n
+		}
+	}
+	if v := os.Getenv("AI_TOKEN_BUDGET"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.TokenBudget = n
 		}
 	}
 	if v := os.Getenv("AI_REASONING_EFFORT"); v != "" {

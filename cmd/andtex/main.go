@@ -56,6 +56,7 @@ analyze options:
   --kb-max-docs <n>       max knowledge records per AI turn
   --kb-budget-tokens <n>  knowledge context budget per turn (default 2000)
   --kb-index <path>       knowledge SQLite index path
+  --token-budget <n>      ARTEX BudgetLedger token cap for AI testing (0=unlimited)
   --no-free-only          allow paid models on this run
   --uninstall             uninstall the APK after analysis
   -v                      verbose logging
@@ -132,6 +133,7 @@ func cmdAnalyze(args []string) int {
 	kbMaxDocs := fs.Int("kb-max-docs", 0, "max knowledge records per turn (default from env/config)")
 	kbBudget := fs.Int("kb-budget-tokens", 0, "knowledge context token budget per turn")
 	kbIndex := fs.String("kb-index", "", "knowledge index path")
+	tokenBudget := fs.Int("token-budget", 0, "ARTEX BudgetLedger task token cap (0 = AI_TOKEN_BUDGET env / unlimited)")
 	uninstall := fs.Bool("uninstall", false, "uninstall after analysis")
 	verbose := fs.Bool("v", false, "verbose")
 	// Repeatable --tap-text/--type-text are collected manually from raw args
@@ -185,7 +187,7 @@ func cmdAnalyze(args []string) int {
 		APK: *apk, Device: *device, OutputDir: *outputDir, Duration: dur,
 		ContextFile: *contextFile, TapTexts: taps, TypeTexts: types, FridaScript: *fridaScript,
 		ApproveFrida: *approveFrida, NoAI: *noAI, AllowPaid: *allowPaid,
-		NoAgent: *noAgent, AutoApprove: *autoApprove, ApproveSensitive: *approveSensitive, MaxTurns: *maxTurns,
+		NoAgent: *noAgent, AutoApprove: *autoApprove, ApproveSensitive: *approveSensitive, MaxTurns: *maxTurns, TokenBudget: *tokenBudget,
 		AI: aiCfg, Verbose: *verbose, Uninstall: *uninstall,
 	})
 	if err != nil {

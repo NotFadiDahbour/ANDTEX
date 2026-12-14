@@ -119,6 +119,15 @@ install + launch → baseline observations → ┌──────────
 deterministic rules over all evidence → corroboration → final report
 ```
 
+**v0.5 — ARTEX infrastructure integration:** token budgets now enforced
+by ARTEX's own `agent.BudgetLedger` (`--token-budget`, wrap-up margin
+circuit-breaker), untrusted content framed with ARTEX's nonce
+`dataEnvelope` (`agent.WrapUntrustedData`), finding deduplication via
+ARTEX `FindingFingerprint` (Android-adapted fallback axes), typed
+cancellation causes (`agent.Causef`), and compacted loop history.
+See `ARTEX_ANDTEX_CAPABILITY_AUDIT.md` for the module-by-module audit
+(DB-coupled modules adapted as concepts, not imported).
+
 **v0.4 — Android Security Intelligence Engine (local RAG):**
 `./andtex knowledge init|update|status|search|validate|rebuild` manages a
 local knowledge base (SQLite FTS5/BM25, fully offline after update) built

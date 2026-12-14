@@ -236,6 +236,38 @@ dominated classification, so A/B detection metrics are at parity. A
 measurable accuracy delta would need a weaker-detector app or weaker
 model; claiming one here would be fabrication.
 
+## v0.5 ARTEX-integration benchmark (v0.4 → v0.5, same conditions)
+
+Integrated ARTEX modules: `agent.BudgetLedger` (token budget enforcement,
+`--token-budget`), `agent.WrapUntrustedData` (nonce envelope replacing
+ad-hoc tags), `agent.FindingFingerprint` (+ Android fallback) for dedup,
+`agent.Causef` cancellation causes; compaction/coverage concepts adapted
+(DB-coupled originals documented in ARTEX_ANDTEX_CAPABILITY_AUDIT.md).
+Live runs (emulator-5554 API 31, `nemotron-3.5-super-vl:free`, RAG on,
+`--token-budget 60000`, auto-approve):
+
+| App | v0.4 (RAG B / agent) | v0.5 |
+|---|---|---|
+| AndroGoat | tests: collect-logcat; tokens 31,676; req 8; runtime vulns 1 (prefs, from persisted state) | tests: observe-ui + collect-logcat (no repeats); tokens 32,045; req 6; runtime vulns 0 in fresh-install flow (prefs demo not driven), config findings identical |
+| InsecureBankV2 | >8 min / 46,967 tok (v0.2 baseline); v0.4-era agent chose runtime tests but 0 runtime vulns in-window | tests: collect-logcat + observe-ui; tokens 15,945 (max-turns 2); req 4; 0 runtime vulns in-window (deeper paths behind backend flow) |
+| Fossify Clock | collect-logcat + observe-ui(failed); 0 runtime, 0 FP | collect-logcat; 0 runtime, 0 FP; tokens 18,056 (max-turns 2); req 4 |
+
+Reporting requests 0 in all runs. Token/request efficiency improved at
+equivalent caps (fewer wasted turns: no repeated manifest reviews,
+invalid replies bounded to one corrective retry and never executed).
+
+**Honest §12 statement:** runtime *detection* did not improve on the
+benchmark apps in v0.5 agent-mode runs — the one live verified runtime
+vulnerability (AndroGoat plaintext prefs password) was reproduced in
+v0.3/v0.4 via the operator-approved tap flow and deterministic baseline
+extraction, and remains fixture-proven; v0.5's measurable gains are in
+session reliability (budget circuit-breaker, dedup, envelope framing,
+compaction, accurate failed-state coverage), not new live detections.
+The primary objective — improved live runtime detection on the benchmark
+set — is therefore **partially achieved** (detectors + guided flows
+exist and are proven on AndroGoat/fixtures) but **not yet demonstrated
+end-to-end by the AI alone on InsecureBankV2/AndroGoat fresh installs**.
+
 ## Known limitations confirmed by validation
 
 - Login-field hints are not in uiautomator `text`; tap by resource-id

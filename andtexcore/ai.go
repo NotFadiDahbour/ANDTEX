@@ -190,6 +190,9 @@ type AIClient struct {
 	Cap       Capability
 	Usage     Usage
 	allowPaid bool
+	// Budget, when set, is the ARTEX agent.BudgetLedger metering every
+	// provider call (agent/budget.go) — reused instead of ad-hoc counters.
+	Budget *agent.BudgetLedger
 }
 
 func NewAIClient(cfg AIConfig, capv Capability, allowPaid bool) *AIClient {
@@ -272,16 +275,15 @@ func (c *AIClient) chatOnce(ctx context.Context, model, system, evidenceSummary,
 	if err != nil {
 		return "", Usage{}, err
 	}
-	// Frame untrusted material explicitly (ARTEX prompt-injection framing).
+	// Frame untrusted material with ARTEX's code-owned data envelope
+	// (agent/data_envelope.go, reused via agent.WrapUntrustedData):
+	// per-message random nonce + marker neutralization, replacing the
+	// previous ad-hoc <untrusted_*> tags.
 	var b strings.Builder
 	b.WriteString(system)
-	b.WriteString("\n\n<untrusted_evidence>\n")
-	b.WriteString(clip(evidenceSummary, 24000))
-	b.WriteString("\n</untrusted_evidence>\n")
+	b.WriteString("\n\n" + agent.WrapUntrustedData("android_evidence", clip(evidenceSummary, 24000)))
 	if strings.TrimSpace(userContext) != "" {
-		b.WriteString("\n<untrusted_user_context>\n")
-		b.WriteString(clip(userContext, 8000))
-		b.WriteString("\n</untrusted_user_context>\n")
+		b.WriteString("\n\n" + agent.WrapUntrustedData("user_context", clip(userContext, 8000)))
 	}
 	b.WriteString("\nReturn ONLY JSON: {\"findings\":[{title,severity,confidence,owasp,masvs,cwe,description,evidence,evidence_refs:[\"EV-0001\"],impact,remediation,limitations}]}. Use only evidence_refs that exist above. If evidence is insufficient say so in limitations; never invent evidence.")
 	prompt := b.String()
@@ -310,6 +312,9 @@ func (c *AIClient) chatOnce(ctx context.Context, model, system, evidenceSummary,
 				break
 			}
 			continue
+		}
+		if c.Budget != nil {
+			c.Budget.Record(usage) // ARTEX BudgetLedger (agent/budget.go)
 		}
 		if strings.TrimSpace(msg.Text()) == "" {
 			// Reasoning-only/truncated reply (e.g. hit the output cap while

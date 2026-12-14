@@ -7,6 +7,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 )
 
 // Severity levels, ordered as in the original ARTEX report package
@@ -402,6 +405,45 @@ func itoa(n int) string {
 }
 
 func sortFindingsStable(fs []Finding) { SortFindings(fs) }
+
+// AndroidFingerprint identifies a finding for deduplication. Primary key
+// is ARTEX's agent.FindingFingerprint (agent/finding_fingerprint.go) when
+// its URL/asset axes extract from the finding text; otherwise an
+// Android-adapted fingerprint over package + class + sorted evidence refs
+// + normalized title (ARTEX's axes are URL-centric and Android findings
+// are evidence-ref-centric — documented adaptation, same design).
+func AndroidFingerprint(f Finding, pkg string) string {
+	class := f.CWE
+	if class == "" {
+		class = f.Classification
+	}
+	if fp := agent.FindingFingerprint(db.RecordFindingInput{
+		VulnClass: class, Name: f.Title, Summary: f.Description, Evidence: f.Evidence,
+	}); fp != "" {
+		return fp
+	}
+	refs := append([]string(nil), f.EvidenceRefs...)
+	sort.Strings(refs)
+	title := strings.Join(strings.Fields(strings.ToLower(f.Title)), " ")
+	h := sha256.Sum256([]byte(strings.Join([]string{pkg, strings.ToLower(class), strings.Join(refs, ","), title}, "\x00")))
+	return "fp-android:" + hex.EncodeToString(h[:16])
+}
+
+// DedupFindings drops later duplicates by AndroidFingerprint, keeping the
+// first (callers order deterministic findings before AI candidates).
+func DedupFindings(fs []Finding, pkg string) []Finding {
+	seen := map[string]bool{}
+	var out []Finding
+	for _, f := range fs {
+		fp := AndroidFingerprint(f, pkg)
+		if fp != "" && seen[fp] {
+			continue
+		}
+		seen[fp] = true
+		out = append(out, f)
+	}
+	return out
+}
 
 // AssignIDs numbers findings ANDTEX-001.. in severity order.
 func AssignIDs(fs []Finding) {

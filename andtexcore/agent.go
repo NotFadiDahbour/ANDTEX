@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/andtexcore/kb"
 	"io"
 	"os"
@@ -98,8 +99,9 @@ type AgentLoopConfig struct {
 	Store           *kb.Store
 	KBMaxDocs       int
 	KBBudgetTokens  int
-	KnowledgeRefs   *[]string // appended (unique) by the loop
-	KnowledgeTokens *int      // accumulated estimated retrieved tokens
+	Ledger          *agent.BudgetLedger // ARTEX budget.go; nil = unlimited
+	KnowledgeRefs   *[]string           // appended (unique) by the loop
+	KnowledgeTokens *int                // accumulated estimated retrieved tokens
 }
 
 // RunAgentLoop drives the supervised AI testing loop (§4): the AI examines
@@ -174,7 +176,22 @@ func RunAgentLoop(ctx context.Context, sess *Session, ai AIChatter, approver App
 	catalogText := strings.Join(catLines, "\n")
 	rejectedNote := ""
 
+	wrapupStarted := false
 	for turn := 1; turn <= cfg.MaxTurns; turn++ {
+		if cfg.Ledger != nil {
+			st := cfg.Ledger.State()
+			if st.HardExhausted || (wrapupStarted && st.AtMargin) {
+				sess.RecordEvent("ai_error", "", fmt.Sprintf("ARTEX BudgetLedger exhausted (spent %d tokens, remaining %d); stopping agent loop", st.Spent.Tokens, st.Remaining.Tokens))
+				sess.Logf("[AI] token budget exhausted (ARTEX BudgetLedger: %s) — stopping supervised loop", st.Line())
+				return results, candidates, "budget-exhausted"
+			}
+			if st.AtMargin && !wrapupStarted {
+				cfg.Ledger.BeginWrapup()
+				wrapupStarted = true
+				sess.RecordEvent("budget_wrapup", "", st.Line())
+				sess.Logf("[AI] token budget at wrap-up margin (%s) — one final turn", st.Line())
+			}
+		}
 		if cfg.MaxCostUSD > 0 && ai.UsageSnapshot().EstimatedCost > cfg.MaxCostUSD {
 			sess.RecordEvent("ai_error", "", fmt.Sprintf("cost limit exceeded (est $%.6f > $%g); stopping agent loop", ai.UsageSnapshot().EstimatedCost, cfg.MaxCostUSD))
 			sess.Logf("[AI] cost limit reached — stopping supervised testing loop")
@@ -183,6 +200,13 @@ func RunAgentLoop(ctx context.Context, sess *Session, ai AIChatter, approver App
 		// ---- AI observes sanitized state (actual observation content). ----
 		state := cfg.initialState
 		if len(results) > 0 {
+			// Context compaction (adapted from ARTEX compaction.go concept;
+			// the original Compactor is DB-graph-bound and not reusable
+			// here): one-line summaries for older results, full most-recent.
+			state += "\n\nPrior test results (compacted):"
+			for _, r := range results[:len(results)-1] {
+				state += fmt.Sprintf("\n- %s: %s (%s)", r.TestID, r.Status, clip(r.Summary, 120))
+			}
 			last := results[len(results)-1]
 			state += fmt.Sprintf("\n\nLast test result (%s): status=%s summary=%s\nObservations:\n%s", last.TestID, last.Status, last.Summary, clip(last.Observations, 2500))
 		}
