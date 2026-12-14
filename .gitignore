@@ -76,3 +76,7 @@ benchmark-results/
 # ANDTEX CLI binary and per-session outputs (rebuilt by install.sh / go build)
 /andtex
 /andtex-output/
+
+# ANDTEX knowledge downloads/index (rebuildable, operator-invoked only)
+/knowledge/index/*.db
+/knowledge/sources/

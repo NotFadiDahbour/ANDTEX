@@ -119,6 +119,20 @@ install + launch → baseline observations → ┌──────────
 deterministic rules over all evidence → corroboration → final report
 ```
 
+**v0.4 — Android Security Intelligence Engine (local RAG):**
+`./andtex knowledge init|update|status|search|validate|rebuild` manages a
+local knowledge base (SQLite FTS5/BM25, fully offline after update) built
+from official OWASP MASVS (structured YAML), MASTG/MASWE, Android security
+documentation, MITRE CWE references via the embedded ARTEX pack, plus
+authored seed records encoding evidence requirements and false-positive
+conditions. The agent retrieves only the top ≤4 records per turn within a
+~2,000-token budget (configurable: `--kb-max-docs`, `--kb-budget-tokens`,
+`--no-kb` to disable), framed as reference data with source citations;
+operator documents (`knowledge init --from <dir>`) are kept separate and
+framed untrusted. Retrieved-token usage and cited record IDs are accounted
+in reports. Updates never happen during APK analysis. See
+`knowledge/sources.json` for source attribution/licensing.
+
 **v0.3 additions:** strict JSON validation with one corrective retry
 (invalid replies never execute), anti-repeat guard for completed tests,
 runtime-priority test guidance, per-turn security-knowledge grounding

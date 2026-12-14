@@ -44,7 +44,7 @@ func TestFixtureSecureLogcatProducesNoRuntimeFinding(t *testing.T) {
 }
 
 func TestFixturePlaintextCredentialKeysInPrefs(t *testing.T) {
-	prefs := "== shared_prefs ==\nauth.xml\nPREFKEY auth.xml=username\nPREFKEY auth.xml=password\nPREFKEY auth.xml=auth_token"
+	prefs := "== shared_prefs ==\nauth.xml\nPREFKEY auth.xml=username\nPREFKEY auth.xml=password nonempty=1\nPREFKEY auth.xml=auth_token nonempty=1"
 	fs := deterministicFindings(fixtureInfo(), map[string][]string{"runtime": {"EV-0001"}}, "", "", nil, fixtureEv, prefs, "")
 	hits := findByClass(fs, "verified_runtime_vulnerability")
 	if len(hits) != 1 || !strings.Contains(hits[0].Title, "SharedPreferences") {
@@ -53,6 +53,18 @@ func TestFixturePlaintextCredentialKeysInPrefs(t *testing.T) {
 	// Values must never appear in the finding evidence (names only).
 	if strings.Contains(hits[0].Evidence, "hunter") {
 		t.Fatal("secret value leaked into finding")
+	}
+}
+
+// §6: key NAME alone (no proven non-empty value) must NOT verify.
+func TestFixturePrefsKeyNameAloneIsOnlyPotential(t *testing.T) {
+	prefs := "PREFKEY auth.xml=password nonempty=0\nPREFKEY auth.xml=username"
+	fs := deterministicFindings(fixtureInfo(), map[string][]string{"runtime": {"EV-0001"}}, "", "", nil, fixtureEv, prefs, "")
+	if hits := findByClass(fs, "verified_runtime_vulnerability"); len(hits) != 0 {
+		t.Fatalf("unproven key name verified: %+v", hits)
+	}
+	if hits := findByClass(fs, "potential_vulnerability"); len(hits) == 0 {
+		t.Fatalf("expected potential finding for unproven keys: %+v", fs)
 	}
 }
 

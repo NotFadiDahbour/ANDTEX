@@ -237,11 +237,12 @@ func deterministicFindings(info *APKInfo, evKinds map[string][]string, logcat st
 			})
 		}
 	}
-	// Plaintext credential storage: SharedPreferences KEY NAMES collected
-	// on-device (values never extracted) include credential-like keys.
-	// The keys' presence in plaintext prefs at runtime is the proof.
+	// Plaintext credential storage (§6): a credential-like KEY NAME alone
+	// does not prove a stored secret. PREFKEYV lines carry an on-device
+	// non-empty-value boolean; only nonempty=1 supports a verified runtime
+	// finding. Key-present-but-unproven stays potential. Values never collected.
 	if prefsContent != "" {
-		var sensKeys []string
+		var sensProven, sensUnproven []string
 		for _, ln := range strings.Split(prefsContent, "\n") {
 			if !strings.HasPrefix(ln, "PREFKEY ") {
 				continue
@@ -251,27 +252,50 @@ func deterministicFindings(info *APKInfo, evKinds map[string][]string, logcat st
 			if idx := strings.Index(keyPart, "="); idx >= 0 {
 				keyPart = keyPart[idx+1:]
 			}
+			nonempty := false
+			if idx := strings.Index(keyPart, " nonempty="); idx >= 0 {
+				nonempty = strings.HasSuffix(strings.TrimSpace(keyPart[idx+1:]), "nonempty=1")
+				keyPart = strings.TrimSpace(keyPart[:idx])
+			}
 			low := strings.ToLower(keyPart)
 			for _, w := range []string{"password", "passwd", "pwd", "secret", "token", "credential", "api_key", "apikey", "auth_token", "session"} {
 				if strings.Contains(low, w) {
-					sensKeys = append(sensKeys, kv)
+					if nonempty {
+						sensProven = append(sensProven, kv)
+					} else {
+						sensUnproven = append(sensUnproven, kv)
+					}
 					break
 				}
 			}
 		}
-		if len(sensKeys) > 0 {
-			if len(sensKeys) > 6 {
-				sensKeys = sensKeys[:6]
+		capList := func(in []string) []string {
+			if len(in) > 6 {
+				return in[:6]
 			}
+			return in
+		}
+		if len(sensProven) > 0 {
 			add(Finding{
 				Title: "Credential-like keys stored in plaintext SharedPreferences", Severity: SevHigh, Confidence: "medium",
 				OWASP: "M2: Insecure Data Storage", MASVS: "MASVS-STORAGE-1", CWE: "CWE-922",
-				Description: "Runtime storage inspection found credential-like SharedPreferences key names. Values were not collected; plaintext prefs are readable by backup/root/local tooling and survive with the app data.",
-				Evidence:    "PREFKEY entries (file=key): " + strings.Join(sensKeys, ", "), EvidenceRefs: []string{evFor("runtime")},
+				Description: "Runtime storage inspection found credential-like SharedPreferences keys with non-empty plaintext values (proven on-device by boolean check; values were not collected). Plaintext prefs are readable via backup, debuggable run-as, or rooted devices.",
+				Evidence:    "PREFKEY entries with proven non-empty values (file=key): " + strings.Join(capList(sensProven), ", "), EvidenceRefs: []string{evFor("runtime")},
 				Verification: Verified, Classification: "verified_runtime_vulnerability",
 				Impact:      "Stored credentials/tokens can be extracted via backup (if allowBackup), rooted device, or debuggable run-as.",
 				Remediation: "Store secrets with EncryptedSharedPreferences / Android Keystore; never persist passwords; use short-lived tokens.",
-				Limitations: "Key names only — value sensitivity inferred from names, values deliberately not collected.", Source: "deterministic",
+				Limitations: "Non-empty plaintext value proven per key; the value itself deliberately not collected or reproduced.", Source: "deterministic",
+			})
+		} else if len(sensUnproven) > 0 {
+			add(Finding{
+				Title: "Credential-like SharedPreferences keys present (stored values unproven)", Severity: SevMedium, Confidence: "low",
+				OWASP: "M2: Insecure Data Storage", MASVS: "MASVS-STORAGE-1", CWE: "CWE-922",
+				Description: "Credential-like SharedPreferences key names exist, but non-empty plaintext values were not proven (keys may be empty, encrypted, or placeholders). Per evidence requirements this is a potential, not a verified runtime vulnerability.",
+				Evidence:    "PREFKEY entries (file=key): " + strings.Join(capList(sensUnproven), ", "), EvidenceRefs: []string{evFor("runtime")},
+				Verification: Potential, Classification: "potential_vulnerability",
+				Impact:      "If the unproven values are live secrets, extraction channels (backup/run-as) apply.",
+				Remediation: "Verify what is stored under these keys; migrate any secret to EncryptedSharedPreferences/Keystore.",
+				Limitations: "Key names only; value presence not proven.", Source: "deterministic",
 			})
 		}
 	}

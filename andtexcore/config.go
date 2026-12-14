@@ -26,6 +26,10 @@ type AIConfig struct {
 	MaxTokens       int
 	ReasoningEffort string // ""=provider default; "low" caps reasoning spend (token efficiency)
 	FallbackModels  []string
+	KBEnabled       bool
+	KBMaxDocs       int
+	KBBudgetTokens  int
+	KBIndexPath     string
 }
 
 func (c AIConfig) Configured() bool { return c.Model != "" && (c.APIKey != "" || c.isKeyless()) }
@@ -94,12 +98,30 @@ type Overrides struct {
 
 func LoadAIConfig(ov Overrides) AIConfig {
 	c := AIConfig{
-		Provider:   "openrouter",
-		BaseURL:    "https://openrouter.ai/api/v1",
-		Model:      "openrouter/free",
-		FreeOnly:   true,
-		MaxCostUSD: 0,
-		Timeout:    120 * time.Second,
+		Provider:       "openrouter",
+		BaseURL:        "https://openrouter.ai/api/v1",
+		Model:          "openrouter/free",
+		FreeOnly:       true,
+		MaxCostUSD:     0,
+		Timeout:        120 * time.Second,
+		KBEnabled:      true,
+		KBMaxDocs:      4,
+		KBBudgetTokens: 2000,
+		KBIndexPath:    "knowledge/index/security.db",
+	}
+	if v := os.Getenv("ANDTEX_KB_INDEX"); v != "" {
+		c.KBIndexPath = v
+	}
+	c.KBEnabled = envBool("AI_KB_ENABLED", c.KBEnabled)
+	if v := os.Getenv("AI_KB_MAX_DOCS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.KBMaxDocs = n
+		}
+	}
+	if v := os.Getenv("AI_KB_BUDGET_TOKENS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.KBBudgetTokens = n
+		}
 	}
 	if v := os.Getenv("AI_PROVIDER"); v != "" {
 		c.Provider = strings.ToLower(strings.TrimSpace(v))

@@ -196,6 +196,46 @@ runs correctly self-labeled `ai-unavailable`. Known model limits:
 (~25k reasoning tokens/run persist), often needs the corrective retry,
 and favors `manifest-review` when runtime paths are unrewarding.
 
+## v0.4 RAG benchmark (A: no-RAG vs B: RAG, identical conditions)
+
+Knowledge base populated via `./andtex knowledge update` from official
+sources: **556 records / 815 chunks** (MASVS YAML controls, MASTG tests +
+MASWE weaknesses via sparse clone, Android Security Tips, ARTEX embedded
+CWE/WSTG/ATT&CK pack, 10 authored seed records with evidence
+requirements). Index validated offline (`knowledge validate`: all hashes
+verified). Retrieval: SQLite FTS5 BM25, ≤4 records/turn, ~2000-token
+budget, dedup by content hash, cited in `events.jsonl` and reports.
+
+AndroGoat, emulator-5554 (API 31), identical app state (prefs recreated
+before each run), model `nemotron-3.5-super-vl:free`, max-turns 3:
+
+| Metric | A (--no-kb) | B (RAG) |
+|---|---|---|
+| Tests executed | collect-logcat | collect-logcat |
+| Verified runtime vulns | 1 (plaintext prefs password) | 1 (same) |
+| Other findings | debuggable, backup (verified config); exported (potential) | identical |
+| AI candidate findings | 0 | 0 |
+| Unsupported claims | 0 | 0 |
+| Testing requests | 7 | 8 |
+| Tokens in/out | 8,646 / 28,072 | 9,553 / 22,123 |
+| Knowledge tokens (est) | 0 (static KB) | 2,619 (8 records cited) |
+| Reporting requests | 0 | 0 |
+
+Fossify Clock with RAG: agent chose `collect-logcat` (completed) and
+`observe-ui` (honestly recorded `failed` on a uiautomator timeout);
+findings remain allowBackup (verified config) + exported (potential) —
+no verified runtime vulnerabilities, no false positives, 8 KB records
+cited, reporting=0.
+
+**Honest interpretation (§14):** RAG demonstrably improves grounding and
+citation traceability (every B-run assessment is backed by retrieved
+MASVS/MASTG/Android records, and the §6 evidence rule was tightened so a
+prefs *key name* alone no longer verifies — a proven non-empty value is
+required), but on this benchmark the deterministic detectors already
+dominated classification, so A/B detection metrics are at parity. A
+measurable accuracy delta would need a weaker-detector app or weaker
+model; claiming one here would be fabrication.
+
 ## Known limitations confirmed by validation
 
 - Login-field hints are not in uiautomator `text`; tap by resource-id

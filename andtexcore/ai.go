@@ -167,6 +167,9 @@ type Usage struct {
 	// Reporting is deterministic Go and must always add zero (see
 	// Result.AIReportingRequests, asserted by regression tests).
 	Requests int `json:"testing_requests"`
+	// KnowledgeTokens estimates retrieved-context tokens sent per session
+	// (chars/4 of snippets), accounted separately from model I/O tokens.
+	KnowledgeTokens int `json:"knowledge_tokens_est"`
 }
 
 // AIChatter is the chat surface the supervised testing agent needs.

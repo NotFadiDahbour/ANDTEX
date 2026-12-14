@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/andtexcore/kb"
 )
 
 // AnalyzeOptions carries CLI inputs. APK + Device are the only required
@@ -66,9 +68,12 @@ type Result struct {
 	// AIReportingRequests is ALWAYS 0: report generation is deterministic
 	// Go templates over structured session data (§6). Asserted by tests.
 	AIReportingRequests int `json:"ai_reporting_requests"`
+	// KnowledgeRefs/KBVersion: deterministic reporting of RAG usage (§11).
+	KnowledgeRefs    []string `json:"knowledge_refs,omitempty"`
+	KnowledgeVersion string   `json:"knowledge_version,omitempty"`
 }
 
-var Version = "0.3.0"
+var Version = "0.4.0"
 
 // Analyze runs the full supervised session:
 // validate → install → launch → observe (logcat/UI/screenshots/run-as) →
@@ -295,6 +300,23 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 	if aiStatus == "unreachable" || aiStatus == "not-configured" {
 		aiMode = "ai-unavailable"
 	}
+	var kbRefs []string
+	var kbTokens int
+	var kbStore *kb.Store
+	kbVersion := "static-fallback"
+	if opts.AI.KBEnabled && opts.Chatter == nil || opts.AI.KBEnabled {
+		if _, err := os.Stat(opts.AI.KBIndexPath); err == nil {
+			if st, err := kb.Open(opts.AI.KBIndexPath); err == nil {
+				kbStore = st
+				defer st.Close()
+				kbVersion = st.Meta("kb_version")
+				if kbVersion == "" {
+					kbVersion = "custom"
+				}
+				sess.Logf("knowledge base opened: %s (version %s)", opts.AI.KBIndexPath, kbVersion)
+			}
+		}
+	}
 	var chatter AIChatter
 	if opts.Chatter != nil {
 		chatter = opts.Chatter
@@ -340,6 +362,8 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 		fmt.Println("  The AI proposes approved catalog tests; each requires operator approval.")
 		results, cands, loopStatus := RunAgentLoop(ctx, sess, chatter, approver, catalog, env, AgentLoopConfig{
 			MaxTurns: opts.MaxTurns, MaxCostUSD: opts.AI.MaxCostUSD, UserContext: userContext, initialState: initialState,
+			Store: kbStore, KBMaxDocs: opts.AI.KBMaxDocs, KBBudgetTokens: opts.AI.KBBudgetTokens,
+			KnowledgeRefs: &kbRefs, KnowledgeTokens: &kbTokens,
 		}, nil)
 		testResults = results
 		agentCandidates = cands
@@ -540,6 +564,7 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 	} else if chatter != nil {
 		usage = chatter.UsageSnapshot()
 	}
+	usage.KnowledgeTokens = kbTokens
 	sess.RecordEvent("reporting", "", fmt.Sprintf("generating final report (aiMode=%s, tests=%d, findings=%d)", aiMode, len(testResults), len(findings)))
 	res := &Result{
 		SessionID: sessionID, ToolVersion: Version, StartedAt: started.Format(time.RFC3339),
@@ -548,7 +573,7 @@ func Analyze(ctx context.Context, opts AnalyzeOptions) (*Result, error) {
 		AIProvider: opts.AI.Provider, AIModel: opts.AI.Model, Capability: capv, AIStatus: aiStatus, AIMode: aiMode,
 		Usage: usage, Findings: findings, Coverage: coverage, Evidence: sess.Evidence(),
 		Errors: errs, OutputDir: sessDir, AIInterpretation: aiInterpretation,
-		Events: sess.Events(), TestResults: testResults,
+		Events: sess.Events(), TestResults: testResults, KnowledgeRefs: kbRefs, KnowledgeVersion: kbVersion,
 	}
 	if err := WriteReports(sess, res); err != nil {
 		return res, fmt.Errorf("write reports: %w", err)

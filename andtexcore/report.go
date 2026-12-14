@@ -61,6 +61,9 @@ func RenderMarkdown(res *Result) string {
 		fmt.Fprintf(&b, "- **Permissions**: %s\n", strings.Join(res.APK.Permissions, ", "))
 	}
 	fmt.Fprintf(&b, "- **Emulator**: `%s` (%s)\n- **AI provider / model**: %s / %s (status: %s)\n- **AI mode**: %s\n", res.Device, res.Emulator, res.AIProvider, res.AIModel, res.AIStatus, nz(res.AIMode, "deterministic-only"))
+	if res.KnowledgeVersion != "" || len(res.KnowledgeRefs) > 0 {
+		fmt.Fprintf(&b, "- **Knowledge base**: version %s; records cited during testing: %s (retrieved tokens est. %d)\n", nz(res.KnowledgeVersion, "static-fallback"), strings.Join(res.KnowledgeRefs, ", "), res.Usage.KnowledgeTokens)
+	}
 	fmt.Fprintf(&b, "- **Token usage**: input %d, output %d; estimated API cost: %s\n- **AI requests**: testing=%d, reporting=%d (reporting is deterministic Go templates — always zero AI requests)\n\n", res.Usage.InputTokens, res.Usage.OutputTokens, costStr(res), res.Usage.Requests, res.AIReportingRequests)
 
 	verified := 0

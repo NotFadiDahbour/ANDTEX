@@ -28,6 +28,7 @@ Usage:
   ./andtex devices
   ./andtex models [--free-only]
   ./andtex configure
+  ./andtex knowledge <init|update|status|search <q>|validate|rebuild>
   ./andtex --help | --version
 
 analyze options:
@@ -51,6 +52,10 @@ analyze options:
   --auto-approve          pre-approve AI-proposed catalog tests (scripted lab runs)
   --approve-sensitive     pre-approve sensitive tests (frida-observe, ui-tap)
   --max-turns <n>         max supervised agent turns (default 6)
+  --no-kb                 disable RAG knowledge retrieval
+  --kb-max-docs <n>       max knowledge records per AI turn
+  --kb-budget-tokens <n>  knowledge context budget per turn (default 2000)
+  --kb-index <path>       knowledge SQLite index path
   --no-free-only          allow paid models on this run
   --uninstall             uninstall the APK after analysis
   -v                      verbose logging
@@ -86,6 +91,8 @@ func run(args []string) int {
 		return cmdDevices()
 	case "models":
 		return cmdModels(args[1:])
+	case "knowledge":
+		return cmdKnowledge(args[1:])
 	case "configure":
 		return cmdConfigure(args[1:])
 	default:
@@ -121,6 +128,10 @@ func cmdAnalyze(args []string) int {
 	autoApprove := fs.Bool("auto-approve", false, "pre-approve catalog tests proposed by the AI (scripted lab runs)")
 	approveSensitive := fs.Bool("approve-sensitive", false, "pre-approve sensitive catalog tests (frida-observe, ui-tap)")
 	maxTurns := fs.Int("max-turns", 6, "max supervised agent turns")
+	noKB := fs.Bool("no-kb", false, "disable RAG knowledge retrieval (static KB fallback)")
+	kbMaxDocs := fs.Int("kb-max-docs", 0, "max knowledge records per turn (default from env/config)")
+	kbBudget := fs.Int("kb-budget-tokens", 0, "knowledge context token budget per turn")
+	kbIndex := fs.String("kb-index", "", "knowledge index path")
 	uninstall := fs.Bool("uninstall", false, "uninstall after analysis")
 	verbose := fs.Bool("v", false, "verbose")
 	// Repeatable --tap-text/--type-text are collected manually from raw args
@@ -155,6 +166,18 @@ func cmdAnalyze(args []string) int {
 	var taps andtexTapList = collectTaps(args)
 	types := collectFlagValues(args, "--type-text")
 	aiCfg := andtexcore.LoadAIConfig(ov)
+	if *noKB {
+		aiCfg.KBEnabled = false
+	}
+	if *kbMaxDocs > 0 {
+		aiCfg.KBMaxDocs = *kbMaxDocs
+	}
+	if *kbBudget > 0 {
+		aiCfg.KBBudgetTokens = *kbBudget
+	}
+	if *kbIndex != "" {
+		aiCfg.KBIndexPath = *kbIndex
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	dur := time.Duration(*durationMin * float64(time.Minute))

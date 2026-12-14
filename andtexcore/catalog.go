@@ -13,6 +13,8 @@ var (
 	prefKeyRe  = regexp.MustCompile(`\bname="([^"]{1,80})"`)
 )
 
+var sensitiveKeyWords = []string{"password", "passwd", "pwd", "secret", "token", "credential", "api_key", "apikey", "auth_token", "session"}
+
 // prefsKeyNames lists SharedPreferences KEY NAMES in app-private storage.
 // Values are never copied into evidence or AI observations: key names are
 // extracted on-device from file contents read via run-as, which is the
@@ -36,6 +38,32 @@ func prefsKeyNames(ctx context.Context, env *TestEnv) []string {
 		}
 		for _, m := range prefKeyRe.FindAllStringSubmatch(clip(content, 65536), -1) {
 			keys = append(keys, f+"="+m[1])
+		}
+		// PREFKEYV: sensitive keys whose element text is NON-EMPTY.
+		// Computed from transient in-memory content; only the boolean
+		// (file, key, nonempty) is persisted — values never enter evidence.
+		// A key name alone does not prove a stored secret (§6).
+		for _, m := range prefKeyRe.FindAllStringSubmatch(clip(content, 65536), -1) {
+			key := m[1]
+			low := strings.ToLower(key)
+			sens := false
+			for _, w := range sensitiveKeyWords {
+				if strings.Contains(low, w) {
+					sens = true
+					break
+				}
+			}
+			if !sens {
+				continue
+			}
+			nonempty := 0
+			if re := regexp.MustCompile(`(?s)name="` + regexp.QuoteMeta(key) + `"[^>]*>([^<]+)</string>`); re.MatchString(content) {
+				img := re.FindStringSubmatch(content)
+				if len(img) > 1 && strings.TrimSpace(img[1]) != "" {
+					nonempty = 1
+				}
+			}
+			keys = append(keys, fmt.Sprintf("%s=%s nonempty=%d", f, key, nonempty))
 		}
 	}
 	return keys

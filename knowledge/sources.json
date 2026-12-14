@@ -1,0 +1,31 @@
+{
+  "kb_version": "seed-1.0+masvs",
+  "description": "Android Security Knowledge Base sources. Downloads happen only via `./andtex knowledge update` (never during APK analysis). Downloaded corpora live in knowledge/sources/ (git-ignored); the SQLite index lives in knowledge/index/security.db (git-ignored, rebuildable). Committed seeds in knowledge/records/seed.json are ANDTEX-authored paraphrases with per-record source URLs.",
+  "sources": [
+    {
+      "name": "OWASP MASVS (structured YAML export)",
+      "repo": "https://github.com/OWASP/owasp-masvs",
+      "file": "OWASP_MASVS.yaml",
+      "url": "https://raw.githubusercontent.com/OWASP/owasp-masvs/master/OWASP_MASVS.yaml",
+      "license": "CC BY-SA 4.0 (see upstream License.md)"
+    },
+    {
+      "name": "OWASP MASTG + MASWE (tests/android + weaknesses, sparse checkout)",
+      "repo": "https://github.com/OWASP/owasp-mastg",
+      "license": "CC BY-SA 4.0 (see upstream LICENSE)"
+    },
+    {
+      "name": "Android Security Tips (official developer.android.com)",
+      "url": "https://developer.android.com/privacy-and-security/security-tips",
+      "license": "Android documentation terms (developer.android.com/terms)"
+    },
+    {
+      "name": "ARTEX embedded knowledge pack (CWE/WSTG/ATT&CK taxonomy, already in-tree)",
+      "path": "knowledge/ (upstream ARTEX, see knowledge/NOTICE)"
+    },
+    {
+      "name": "MITRE CWE (referenced per-record)",
+      "url": "https://cwe.mitre.org/data/definitions/"
+    }
+  ]
+}
